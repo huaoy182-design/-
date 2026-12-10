@@ -70,8 +70,15 @@ function directorDetails(profile, options) {
   const blindspot = Math.abs(topBlindspot?.deltaSO ?? 0) >= 20 ?
     `内外反差：「${compact(topBlindspot.construct, 32)}」自评${topBlindspot.selfScore}、旁观${topBlindspot.otherScore}；${compact(topBlindspot.maskNote, 80)}` : '';
   const primary = extreme ? `先拉开距离、缩短回应；缓过来后再${stance}` : stance;
+  const traitNote = compact(profile.layer2_traits.traitExpressionNotes, 56);
+  const motiveGap = compact(profile.layer3_adaptations.implicitMotives?.explicitVsImplicitGap, 56);
+  const microEco = compact(profile.layer5_ecology5p.ecology?.microsystem, 44);
   const boundary = ['努力控制' + brake, extreme ? '张力过高时先止损，暂缓复杂解释或重大承诺' : '通过语气和动作表现心理变化',
-    presenting && `当前处境「${compact(presenting, 60)}」`, protective[0] && `可借力「${compact(protective[0], 60)}」`].filter(Boolean).join('；');
+    traitNote && `表达底色「${traitNote}」`,
+    motiveGap && `表里动机「${motiveGap}」`,
+    presenting && `当前处境「${compact(presenting, 60)}」`,
+    !presenting && microEco && `所处环境「${microEco}」`,
+    protective[0] && `可借力「${compact(protective[0], 60)}」`].filter(Boolean).join('；');
   return {
     summaryBadge, dominantLabel, activeSchema, topBlindspot: topBlindspot ?? null, triggeredCaps, copingSummary,
     current, blindspot, primary, narrativeHint, boundary,

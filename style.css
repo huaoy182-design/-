@@ -1,7 +1,7 @@
 /* ==========================================================================
- * PsycheAtlas（心象图谱）— 五层现代实证心理学人格与动态叙事引擎主题
+ * PsycheAtlas（心象图谱）v1.1.0 — 清爽小手机（Mini-Phone）风格主题
  * 严格 .pa- 命名空间前缀隔离，零污染酒馆原有样式；
- * 手机竖屏（360px–430px）防吞点击分离式胶囊 + 全屏居中毛玻璃弹窗。
+ * 默认隐藏悬浮按钮，通过界面一键打开居中清爽小手机弹窗。
  * ========================================================================== */
 
 .pa-root,
@@ -39,17 +39,17 @@
 
 .pa-btn-row {
   display: flex;
-  flex-wrap: wrap;
+  align-items: center;
   gap: 6px;
 }
 
 .pa-btn-grid {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 7px;
+  gap: 8px;
 }
 
-/* 分离式悬浮胶囊（左侧拖拽手柄 + 右侧纯点击按钮，手机端零误吞点击） */
+/* 可选悬浮胶囊（默认关闭，用户可在小手机设置中手动开启） */
 .pa-fab-shell {
   display: inline-flex;
   align-items: stretch;
@@ -61,7 +61,7 @@
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  padding: 0 8px 0 11px;
+  padding: 0 7px 0 10px;
   color: rgba(203, 213, 225, 0.78);
   font-size: 13px;
   cursor: grab;
@@ -78,9 +78,9 @@
   color: #f8fafc;
   display: inline-flex;
   align-items: center;
-  gap: 7px;
-  min-height: 42px;
-  padding: 7px 14px 7px 10px;
+  gap: 6px;
+  min-height: 40px;
+  padding: 6px 13px 6px 9px;
   font-size: 12px;
   font-weight: 700;
   cursor: pointer;
@@ -89,39 +89,82 @@
   white-space: nowrap;
 }
 
-/* 弹窗顶栏与滚动体 */
-.pa-modal-header {
+/* ==================== 小手机机身、状态栏与导航栏 ==================== */
+.pa-phone-statusbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 10px 16px 6px;
+  font-size: 11px;
+  font-weight: 700;
+  color: rgba(226, 232, 240, 0.86);
+  flex-shrink: 0;
+}
+
+.pa-phone-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 3px 12px;
+  border-radius: 999px;
+  background: rgba(2, 6, 23, 0.78);
+  border: 1px solid rgba(148, 163, 184, 0.22);
+  font-size: 10px;
+  color: #cbd5e1;
+}
+
+.pa-phone-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: #34d399;
+  display: inline-block;
+  box-shadow: 0 0 6px #34d399;
+}
+
+.pa-phone-dot-off {
+  background: #64748b;
+  box-shadow: none;
+}
+
+.pa-phone-nav {
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 8px;
-  padding-bottom: 10px;
-  border-bottom: 1px solid rgba(148, 163, 184, 0.2);
+  padding: 6px 16px 10px;
+  border-bottom: 1px solid rgba(148, 163, 184, 0.14);
+  flex-shrink: 0;
 }
 
-.pa-brand-wrap {
-  display: flex;
-  align-items: center;
-  gap: 7px;
-  min-width: 0;
-}
-
-.pa-brand-title {
-  font-size: 15px;
+.pa-phone-title {
+  font-size: 16px;
   font-weight: 800;
-  background: linear-gradient(95deg, #f8fafc 0%, #93c5fd 52%, #c4b5fd 100%);
-  -webkit-background-clip: text;
-  -webkit-text-fill-color: transparent;
+  color: #f8fafc;
+  letter-spacing: 0.2px;
 }
 
-.pa-ver-pill {
-  font-size: 10px;
-  font-weight: 700;
-  padding: 2px 7px;
+.pa-phone-icon-btn {
+  min-width: 34px;
+  min-height: 34px;
+  padding: 0 10px;
   border-radius: 999px;
-  background: rgba(99, 102, 241, 0.22);
-  border: 1px solid rgba(165, 180, 252, 0.45);
-  color: #e0e7ff;
+  border: 1px solid rgba(148, 163, 184, 0.22);
+  background: rgba(30, 41, 59, 0.65);
+  color: #f1f5f9;
+  font-size: 13px;
+  font-weight: 600;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  cursor: pointer;
+  touch-action: manipulation;
+  transition: background 0.15s ease;
+}
+
+.pa-phone-icon-btn:hover {
+  background: rgba(51, 65, 85, 0.92);
 }
 
 .pa-modal-scroll {
@@ -130,104 +173,132 @@
   overflow-x: hidden;
   -webkit-overflow-scrolling: touch;
   touch-action: pan-y;
+  padding: 14px 16px 18px;
   display: flex;
   flex-direction: column;
-  gap: 10px;
-  padding-right: 2px;
+  gap: 12px;
 }
 
-/* 初始空白名录与角色卡片 */
-.pa-empty-roster {
-  padding: 26px 16px;
-  border-radius: 14px;
-  background: rgba(15, 23, 42, 0.64);
-  border: 1px dashed rgba(129, 140, 248, 0.46);
+.pa-phone-homebar-wrap {
+  padding: 8px 0 10px;
+  display: flex;
+  justify-content: center;
+  flex-shrink: 0;
+  cursor: pointer;
+  touch-action: manipulation;
+}
+
+.pa-phone-homebar {
+  width: 112px;
+  height: 4px;
+  border-radius: 999px;
+  background: rgba(226, 232, 240, 0.32);
+}
+
+/* ==================== 小手机清爽首页（空状态 + 人物卡片） ==================== */
+.pa-empty-phone {
+  margin: 28px 0 16px;
+  padding: 28px 18px;
+  border-radius: 22px;
+  background: rgba(30, 41, 59, 0.36);
+  border: 1px solid rgba(148, 163, 184, 0.14);
   display: flex;
   flex-direction: column;
   align-items: center;
   text-align: center;
-  gap: 9px;
+  gap: 10px;
 }
 
-.pa-empty-icon {
-  font-size: 32px;
-  line-height: 1;
+.pa-empty-avatar {
+  width: 56px;
+  height: 56px;
+  border-radius: 18px;
+  background: linear-gradient(135deg, rgba(99, 102, 241, 0.28), rgba(56, 189, 248, 0.22));
+  border: 1px solid rgba(165, 180, 252, 0.32);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 26px;
 }
 
 .pa-empty-title {
   font-size: 15px;
-  font-weight: 800;
+  font-weight: 700;
   color: #f8fafc;
 }
 
-.pa-roster-card {
-  padding: 12px 13px;
-  border-radius: 13px;
-  background: linear-gradient(135deg, rgba(30, 41, 59, 0.86), rgba(49, 46, 129, 0.36));
-  border: 1px solid rgba(129, 140, 248, 0.36);
+.pa-char-tile {
+  padding: 12px 14px;
+  border-radius: 18px;
+  background: rgba(30, 41, 59, 0.56);
+  border: 1px solid rgba(148, 163, 184, 0.16);
   display: flex;
   align-items: center;
-  justify-content: space-between;
-  gap: 10px;
+  gap: 12px;
   cursor: pointer;
   touch-action: manipulation;
-  transition: all 0.16s ease;
+  transition: background 0.16s ease, border-color 0.16s ease;
 }
 
-.pa-roster-card:hover {
-  border-color: rgba(165, 180, 252, 0.88);
+.pa-char-tile:hover {
+  background: rgba(51, 65, 85, 0.62);
+  border-color: rgba(165, 180, 252, 0.45);
 }
 
-.pa-roster-name {
-  font-size: 14px;
-  font-weight: 800;
+.pa-char-avatar {
+  width: 42px;
+  height: 42px;
+  border-radius: 14px;
+  background: linear-gradient(135deg, #6366f1, #8b5cf6);
   color: #ffffff;
+  font-size: 16px;
+  font-weight: 800;
   display: flex;
   align-items: center;
-  gap: 6px;
-  flex-wrap: wrap;
-}
-
-.pa-roster-enter {
-  font-size: 11px;
-  font-weight: 700;
-  color: #e0e7ff;
-  padding: 4px 9px;
-  border-radius: 999px;
-  background: rgba(99, 102, 241, 0.26);
-  border: 1px solid rgba(165, 180, 252, 0.48);
-  white-space: nowrap;
+  justify-content: center;
   flex-shrink: 0;
 }
 
-.pa-back-bar {
+.pa-char-info {
+  flex: 1 1 auto;
+  min-width: 0;
   display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-  padding: 8px 10px;
-  border-radius: 11px;
-  background: rgba(15, 23, 42, 0.84);
-  border: 1px solid rgba(129, 140, 248, 0.38);
+  flex-direction: column;
+  gap: 3px;
 }
 
-/* 5 层横向可滑导航 Tab */
-.pa-tabs-strip {
+.pa-char-name {
+  font-size: 14px;
+  font-weight: 700;
+  color: #f8fafc;
   display: flex;
   align-items: center;
   gap: 6px;
+}
+
+.pa-char-arrow {
+  font-size: 18px;
+  color: rgba(148, 163, 184, 0.7);
+  flex-shrink: 0;
+}
+
+/* ==================== 5 层清爽切换分段栏 ==================== */
+.pa-tabs-strip {
+  display: flex;
+  align-items: center;
+  gap: 4px;
   overflow-x: auto;
   padding: 4px;
-  border-radius: 12px;
-  background: rgba(15, 23, 42, 0.82);
-  border: 1px solid rgba(148, 163, 184, 0.18);
-  scrollbar-width: thin;
+  border-radius: 14px;
+  background: rgba(15, 23, 42, 0.72);
+  border: 1px solid rgba(148, 163, 184, 0.14);
+  scrollbar-width: none;
 }
 
 .pa-tab-btn {
-  min-height: 34px;
-  padding: 5px 10px;
-  border-radius: 8px;
+  min-height: 32px;
+  padding: 4px 10px;
+  border-radius: 10px;
   border: none;
   background: transparent;
   color: #94a3b8;
@@ -240,27 +311,26 @@
 }
 
 .pa-tab-btn-active {
-  background: linear-gradient(135deg, rgba(99, 102, 241, 0.38), rgba(168, 85, 247, 0.32));
+  background: rgba(99, 102, 241, 0.34);
   color: #ffffff;
-  box-shadow: inset 0 0 0 1px rgba(165, 180, 252, 0.52);
 }
 
-/* 卡片、滑块、微调器与锁定样式 */
+/* ==================== 卡片、滑块与设置表单 ==================== */
 .pa-card {
-  padding: 12px;
-  border-radius: 13px;
-  background: rgba(30, 41, 59, 0.56);
-  border: 1px solid rgba(148, 163, 184, 0.2);
+  padding: 13px;
+  border-radius: 18px;
+  background: rgba(30, 41, 59, 0.48);
+  border: 1px solid rgba(148, 163, 184, 0.14);
   display: flex;
   flex-direction: column;
   gap: 9px;
 }
 
 .pa-preview-box {
-  padding: 10px 12px;
-  border-radius: 12px;
-  background: rgba(9, 13, 24, 0.82);
-  border: 1px solid rgba(129, 140, 248, 0.42);
+  padding: 11px 13px;
+  border-radius: 16px;
+  background: rgba(15, 23, 42, 0.78);
+  border: 1px solid rgba(129, 140, 248, 0.32);
   display: flex;
   flex-direction: column;
   gap: 6px;
@@ -269,31 +339,30 @@
 .pa-preview-line {
   font-size: 12px;
   color: #cbd5e1;
-  line-height: 1.45;
+  line-height: 1.48;
   padding-left: 8px;
   border-left: 2px solid #818cf8;
 }
 
 .pa-section-title {
   font-size: 12px;
-  font-weight: 800;
+  font-weight: 700;
   color: #a5b4fc;
-  letter-spacing: 0.3px;
 }
 
 .pa-slider-card {
-  padding: 8px 10px;
-  border-radius: 10px;
-  background: rgba(15, 23, 42, 0.62);
-  border: 1px solid rgba(148, 163, 184, 0.16);
+  padding: 9px 10px;
+  border-radius: 13px;
+  background: rgba(15, 23, 42, 0.56);
+  border: 1px solid rgba(148, 163, 184, 0.12);
   display: flex;
   flex-direction: column;
   gap: 6px;
 }
 
 .pa-slider-card-locked {
-  border-color: rgba(251, 191, 36, 0.72);
-  background: linear-gradient(135deg, rgba(15, 23, 42, 0.76), rgba(120, 53, 15, 0.26));
+  border-color: rgba(251, 191, 36, 0.68);
+  background: rgba(120, 53, 15, 0.22);
 }
 
 .pa-slider-head {
@@ -305,7 +374,7 @@
 }
 
 .pa-slider-name {
-  font-weight: 700;
+  font-weight: 600;
   color: #f1f5f9;
 }
 
@@ -325,19 +394,19 @@
 .pa-range {
   flex: 1 1 auto;
   min-width: 60px;
-  height: 24px;
+  height: 22px;
   margin: 0;
   cursor: pointer;
   accent-color: #818cf8;
 }
 
 .pa-step-btn {
-  min-width: 30px;
-  min-height: 30px;
-  padding: 0 5px;
-  border-radius: 7px;
-  border: 1px solid rgba(148, 163, 184, 0.28);
-  background: rgba(30, 41, 59, 0.88);
+  min-width: 28px;
+  min-height: 28px;
+  padding: 0 4px;
+  border-radius: 8px;
+  border: 1px solid rgba(148, 163, 184, 0.22);
+  background: rgba(30, 41, 59, 0.85);
   color: #e2e8f0;
   font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
   font-size: 11px;
@@ -348,12 +417,12 @@
 }
 
 .pa-num-input {
-  width: 58px;
-  min-height: 28px;
+  width: 56px;
+  min-height: 27px;
   padding: 2px 6px;
-  border-radius: 7px;
-  border: 1px solid rgba(148, 163, 184, 0.34);
-  background: rgba(9, 13, 24, 0.88);
+  border-radius: 8px;
+  border: 1px solid rgba(148, 163, 184, 0.28);
+  background: rgba(9, 13, 24, 0.85);
   color: #f8fafc;
   font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
   font-size: 12px;
@@ -362,11 +431,11 @@
 }
 
 .pa-lock-btn {
-  min-height: 26px;
+  min-height: 25px;
   padding: 2px 7px;
   border-radius: 999px;
-  border: 1px solid rgba(148, 163, 184, 0.28);
-  background: rgba(15, 23, 42, 0.72);
+  border: 1px solid rgba(148, 163, 184, 0.24);
+  background: rgba(15, 23, 42, 0.65);
   color: #94a3b8;
   font-size: 11px;
   font-weight: 700;
@@ -377,17 +446,16 @@
 
 .pa-lock-btn-active {
   border-color: rgba(251, 191, 36, 0.88);
-  background: rgba(245, 158, 11, 0.24);
+  background: rgba(245, 158, 11, 0.22);
   color: #fde68a;
 }
 
-/* 按钮、输入、徽章、状态栏与代码框 */
 .pa-btn {
-  min-height: 36px;
-  padding: 6px 12px;
-  border-radius: 10px;
-  border: 1px solid rgba(148, 163, 184, 0.3);
-  background: rgba(30, 41, 59, 0.85);
+  min-height: 38px;
+  padding: 7px 14px;
+  border-radius: 12px;
+  border: 1px solid rgba(148, 163, 184, 0.24);
+  background: rgba(30, 41, 59, 0.82);
   color: #f1f5f9;
   font-size: 12px;
   font-weight: 600;
@@ -396,31 +464,19 @@
 }
 
 .pa-btn-primary {
-  background: linear-gradient(135deg, rgba(79, 70, 229, 0.82), rgba(147, 51, 234, 0.78));
-  border-color: rgba(165, 180, 252, 0.7);
+  background: linear-gradient(135deg, #6366f1, #8b5cf6);
+  border-color: rgba(165, 180, 252, 0.55);
   color: #ffffff;
 }
 
 .pa-btn-danger {
-  background: rgba(153, 27, 27, 0.48);
-  border-color: rgba(248, 113, 113, 0.52);
+  background: rgba(153, 27, 27, 0.45);
+  border-color: rgba(248, 113, 113, 0.45);
   color: #fecaca;
 }
 
 .pa-btn-full {
   width: 100%;
-}
-
-.pa-icon-btn {
-  min-width: 34px;
-  min-height: 34px;
-  border-radius: 9px;
-  border: 1px solid rgba(148, 163, 184, 0.28);
-  background: rgba(30, 41, 59, 0.72);
-  color: #e2e8f0;
-  font-size: 15px;
-  cursor: pointer;
-  touch-action: manipulation;
 }
 
 .pa-field {
@@ -441,15 +497,15 @@
   width: 100%;
   min-height: 36px;
   padding: 6px 10px;
-  border-radius: 9px;
-  border: 1px solid rgba(148, 163, 184, 0.3);
-  background: rgba(9, 13, 24, 0.82);
+  border-radius: 11px;
+  border: 1px solid rgba(148, 163, 184, 0.24);
+  background: rgba(9, 13, 24, 0.78);
   color: #f8fafc;
   font-size: 12px;
 }
 
 .pa-textarea {
-  min-height: 62px;
+  min-height: 60px;
   resize: vertical;
   font-family: inherit;
 }
@@ -475,28 +531,24 @@
   align-items: center;
   padding: 2px 8px;
   border-radius: 999px;
-  font-size: 11px;
+  font-size: 10px;
   font-weight: 700;
-  background: rgba(148, 163, 184, 0.18);
-  border: 1px solid rgba(148, 163, 184, 0.32);
+  background: rgba(148, 163, 184, 0.16);
   color: #e2e8f0;
 }
 
 .pa-badge-ok {
   background: rgba(16, 185, 129, 0.18);
-  border-color: rgba(52, 211, 153, 0.45);
   color: #a7f3d0;
 }
 
 .pa-badge-warn {
-  background: rgba(245, 158, 11, 0.22);
-  border-color: rgba(251, 191, 36, 0.6);
+  background: rgba(245, 158, 11, 0.2);
   color: #fde68a;
 }
 
 .pa-badge-alert {
-  background: rgba(244, 63, 94, 0.24);
-  border-color: rgba(251, 113, 133, 0.72);
+  background: rgba(244, 63, 94, 0.22);
   color: #fecdd3;
 }
 
@@ -513,30 +565,30 @@
 
 .pa-status-banner {
   padding: 7px 10px;
-  border-radius: 9px;
-  background: rgba(15, 23, 42, 0.78);
-  border: 1px solid rgba(148, 163, 184, 0.22);
+  border-radius: 10px;
+  background: rgba(15, 23, 42, 0.72);
+  border: 1px solid rgba(148, 163, 184, 0.18);
   font-size: 12px;
   color: #cbd5e1;
 }
 
 .pa-status-ok {
-  border-color: rgba(52, 211, 153, 0.55);
+  border-color: rgba(52, 211, 153, 0.5);
   color: #a7f3d0;
   background: rgba(6, 78, 59, 0.35);
 }
 
 .pa-status-err {
-  border-color: rgba(248, 113, 113, 0.62);
+  border-color: rgba(248, 113, 113, 0.55);
   color: #fecaca;
   background: rgba(127, 29, 29, 0.35);
 }
 
 .pa-item-card {
-  padding: 9px 10px;
-  border-radius: 10px;
-  background: rgba(15, 23, 42, 0.7);
-  border: 1px solid rgba(148, 163, 184, 0.18);
+  padding: 9px 11px;
+  border-radius: 12px;
+  background: rgba(15, 23, 42, 0.66);
+  border: 1px solid rgba(148, 163, 184, 0.14);
   display: flex;
   flex-direction: column;
   gap: 5px;
@@ -545,9 +597,9 @@
 .pa-code-preview {
   margin: 0;
   padding: 9px;
-  border-radius: 9px;
+  border-radius: 10px;
   background: rgba(7, 10, 19, 0.9);
-  border: 1px solid rgba(148, 163, 184, 0.22);
+  border: 1px solid rgba(148, 163, 184, 0.18);
   color: #cbd5e1;
   font-size: 11px;
   white-space: pre-wrap;
@@ -556,11 +608,11 @@
   overflow-y: auto;
 }
 
-/* 自控折叠扩展抽屉 */
+/* 极简酒馆扩展栏启动卡 */
 .pa-ext-drawer {
-  border-radius: 10px;
-  border: 1px solid rgba(148, 163, 184, 0.26);
-  background: rgba(15, 23, 42, 0.48);
+  border-radius: 12px;
+  border: 1px solid rgba(148, 163, 184, 0.22);
+  background: rgba(15, 23, 42, 0.52);
   overflow: hidden;
   margin-bottom: 8px;
 }
@@ -575,14 +627,14 @@
   cursor: pointer;
   touch-action: manipulation;
   user-select: none;
-  background: rgba(30, 41, 59, 0.68);
+  background: rgba(30, 41, 59, 0.65);
 }
 
 .pa-ext-body {
-  padding: 10px;
+  padding: 10px 12px;
   display: flex;
   flex-direction: column;
-  gap: 10px;
+  gap: 9px;
 }
 
 @media (max-width: 430px) {

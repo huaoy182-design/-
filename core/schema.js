@@ -682,7 +682,7 @@ export function normalizeSettings(raw) {
   return {
     schemaVersion: ATLAS_SCHEMA_VERSION,
     enabled: typeof src.enabled === 'boolean' ? src.enabled : true,
-    showFloatingHud: typeof src.showFloatingHud === 'boolean' ? src.showFloatingHud : true,
+    showFloatingHud: typeof src.showFloatingHud === 'boolean' ? src.showFloatingHud : false,
     autoEvaluateOnMessage: typeof src.autoEvaluateOnMessage === 'boolean' ? src.autoEvaluateOnMessage : true,
     autoEnrollOnChat: typeof src.autoEnrollOnChat === 'boolean' ? src.autoEnrollOnChat : true,
     maxPromptChars: Math.round(clamp(src.maxPromptChars, 400, 3200, 1350)),

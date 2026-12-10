@@ -215,7 +215,8 @@ describe('PsycheAtlas 心象图谱端到端闭环与静态架构守卫验收', (
       }),
     );
 
-    // 1) 初始加载后名录必须完全为空！
+    // 1) 默认关闭悬浮窗，且初始加载后名录必须完全为空！
+    expect(createDefaultSettings().showFloatingHud).toBe(false);
     await initPsycheAtlas();
     await waitForAtlasQueue();
     expect(await listAllCharacters()).toHaveLength(0);
@@ -228,13 +229,18 @@ describe('PsycheAtlas 心象图谱端到端闭环与静态架构守卫验收', (
     expect(lin.layer2_traits.hexaco.honestyHumility).toBe(74);
     expect(lin.layer4_narrative.sequenceTone).toBe('contamination');
 
-    // 3) 生成前拦截器注入 <= 1350 字导演提示词（含 LOTS 自他盲区与叙事暗线）
+    // 3) 写入自定义表达底色，验证记录的内容在每一次消息发出时都随 psycheAtlasIntercept 注入并影响输出
+    await updateCharacterFromUI('lin.png', (d) => {
+      d.layer2_traits.traitExpressionNotes = '紧张时会不自觉整理袖口';
+      return d;
+    });
     mockChat.push({ is_user: true, name: 'User', mes: '抱歉林，今晚的约定我临时取消了，同僚们都在看着呢。' });
     await psycheAtlasIntercept(mockChat, 4096, () => {}, 'normal');
     const prompt1 = injected[injected.length - 1];
     expect(prompt1.length).toBeGreaterThan(30);
     expect(prompt1.length).toBeLessThanOrEqual(1350);
     expect(prompt1).toContain('林');
+    expect(prompt1).toContain('整理袖口');
 
     // 4) 单路径锁定 tension = 42，回复落地后跑 AI 评估：tension 严格保持 42，其余未锁定字段正常演化
     await updateCharacterFromUI('lin.png', (d) => {

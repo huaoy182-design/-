@@ -5,7 +5,7 @@
  * 3. 动态挂载带版本号参数的 `style.css` 与 `index.js`。
  */
 
-export const PSYCHE_ATLAS_VERSION = '1.0.0';
+export const PSYCHE_ATLAS_VERSION = '1.1.0';
 
 const ATLAS_ASSETS = Object.freeze([
   './style.css',

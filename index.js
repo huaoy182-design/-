@@ -54,7 +54,7 @@ import {
   readCharacterLoreText,
 } from './adapters/stBridge.js';
 
-const UI_VERSION = '1.0.0';
+const UI_VERSION = '1.1.0';
 
 const runtime = {
   initialized: false,
@@ -354,8 +354,18 @@ export async function psycheAtlasIntercept(chat, contextSize, abort, type) {
       characterId: identity.characterId,
     });
     if (!existed) {
+      const lore = await readCharacterLoreText({ characterKey: identity.characterKey });
+      if (lore && lore.rawText) {
+        const localPayload = extractLocalFiveLayerBootstrap(
+          lore.characterName || profile.characterName,
+          lore.rawText,
+        );
+        profile = applyFiveLayerBootstrap(profile, localPayload, { now: Date.now(), source: 'local' });
+      }
       profile = await saveCharacterProfile(identity.characterKey, profile);
-      bootstrapCharacter(identity.characterKey, false).catch(() => {});
+      if (settings.api.baseUrl && settings.api.model) {
+        bootstrapCharacter(identity.characterKey, true).catch(() => {});
+      }
     }
 
     runtime.activeCharacterKey = identity.characterKey;
