@@ -43,6 +43,7 @@ import {
 } from './core/autoTuner.js';
 import {
   clearMemoryBackend,
+  deleteCharacterState,
   exportAllBackup,
   getCharacterState,
   getSettings,
@@ -67,7 +68,7 @@ import {
   readCharacterLoreText,
 } from './adapters/stBridge.js';
 
-const UI_VERSION = '1.1.0';
+const UI_VERSION = '1.2.0';
 
 const runtime = {
   initialized: false,
@@ -140,6 +141,7 @@ export function getRuntimeSnapshot() {
     settings: normalizeSettings(runtime.settings),
     activeCharacterKey: runtime.activeCharacterKey,
     activeState: runtime.activeState ? normalizeCharacterState(runtime.activeState) : null,
+    detectedIdentity: getActiveCharacterIdentity(),
     lastInjectedPrompt: runtime.lastInjectedPrompt,
     statusMessage: runtime.statusMessage,
     lastError: runtime.lastError,
@@ -220,10 +222,15 @@ export async function bootstrapCharacter(characterKeyOverride = null, force = fa
 }
 
 /**
- * 同步酒馆当前活跃角色（若为首次出现的新角色，立刻建档持久化并触发世界书初始化）。
+ * 同步酒馆当前活跃角色：
+ * - 默认（`enrollIfMissing = false`）仅加载**已录入档案库**的角色，绝不在初始打开页面时擅自预建角色，保证初始面板为空；
+ * - 当用户主动点击「录入角色」或开启自动建档并实际发生新角色对话时，传入 `enrollIfMissing = true` 完成建档与世界书读取。
+ *
+ * @param {{ enrollIfMissing?: boolean }} [options={}]
  */
-export async function syncActiveCharacter() {
+export async function syncActiveCharacter(options = {}) {
   try {
+    const enrollIfMissing = options?.enrollIfMissing === true;
     const settings = await ensureSettings();
     const identity = getActiveCharacterIdentity();
     if (!identity) {
@@ -235,6 +242,14 @@ export async function syncActiveCharacter() {
     }
 
     const existed = await hasCharacterState(identity.characterKey);
+    if (!existed && !enrollIfMissing) {
+      runtime.activeCharacterKey = null;
+      runtime.activeState = null;
+      injectDirectorPrompt('', 1);
+      notifyListeners();
+      return null;
+    }
+
     const nowMs = getEffectiveDate(settings).getTime();
     let state = await getCharacterState(identity.characterKey, {
       characterName: identity.characterName,
@@ -251,6 +266,7 @@ export async function syncActiveCharacter() {
     notifyListeners();
 
     if (
+      !existed &&
       settings.enabled &&
       settings.autoBootstrapFromWorldInfo &&
       state.meta.bootstrappedAt === null &&
@@ -266,9 +282,34 @@ export async function syncActiveCharacter() {
 }
 
 /**
- * 手动确保某个故事出场角色的档案已创建。
+ * 一键录入酒馆当前打开的聊天角色，并可选立即从角色卡/世界书提取性格基底。
+ * @param {{ readWorldInfo?: boolean }} [options={}]
  */
-export async function ensureCharacterProfile(characterKeyOrName, displayName = '') {
+export async function enrollCurrentCharacter(options = {}) {
+  const readWorldInfo = options?.readWorldInfo !== false;
+  const identity = getActiveCharacterIdentity();
+  if (!identity) {
+    return { ok: false, message: '当前未打开任何酒馆角色聊天，请使用手动输入角色名录入', state: null };
+  }
+  const state = await syncActiveCharacter({ enrollIfMissing: true });
+  if (!state) {
+    return { ok: false, message: '录入当前角色失败', state: null };
+  }
+  if (readWorldInfo) {
+    const bootRes = await bootstrapCharacter(identity.characterKey, true);
+    if (bootRes.state) {
+      return { ok: true, message: bootRes.message, state: bootRes.state };
+    }
+  }
+  runtime.statusMessage = `已录入角色「${state.characterName}」，点击角色卡片即可查看与调整属性`;
+  notifyListeners();
+  return { ok: true, message: runtime.statusMessage, state };
+}
+
+/**
+ * 手动录入某个故事出场角色的独立档案。
+ */
+export async function ensureCharacterProfile(characterKeyOrName, displayName = '', options = {}) {
   const key = normalizeCharacterKey(characterKeyOrName || displayName);
   const settings = await ensureSettings();
   const nowMs = getEffectiveDate(settings).getTime();
@@ -277,10 +318,39 @@ export async function ensureCharacterProfile(characterKeyOrName, displayName = '
     characterId: key,
     now: nowMs,
   });
-  const saved = await saveCharacterState(key, state);
-  runtime.statusMessage = `已创建/加载角色「${saved.characterName}」的独立情绪面板`;
-  notifyListeners();
+  let saved = await saveCharacterState(key, state);
+  const identity = getActiveCharacterIdentity();
+  if (identity && identity.characterKey === saved.characterKey) {
+    runtime.activeCharacterKey = saved.characterKey;
+    runtime.activeState = saved;
+  }
+  if (options?.readWorldInfo === true) {
+    const boot = await bootstrapCharacter(saved.characterKey, true);
+    if (boot.state) saved = boot.state;
+  } else {
+    runtime.statusMessage = `已录入角色「${saved.characterName}」，点击该角色即可查看属性`;
+    notifyListeners();
+  }
   return saved;
+}
+
+/**
+ * 从已录入列表中移除指定角色档案。
+ * @param {string} characterKey
+ */
+export async function deleteCharacterProfile(characterKey) {
+  const key = normalizeCharacterKey(characterKey);
+  return enqueueTask(async () => {
+    await deleteCharacterState(key);
+    if (runtime.activeCharacterKey === key) {
+      runtime.activeCharacterKey = null;
+      runtime.activeState = null;
+      injectDirectorPrompt('', 1);
+    }
+    runtime.statusMessage = '已移除该角色的情绪档案';
+    notifyListeners();
+    return true;
+  });
 }
 
 /**
@@ -298,6 +368,13 @@ export async function humanPulseIntercept(chat, contextSize, abort, type) {
     const identity = getActiveCharacterIdentity();
 
     if (!settings.enabled || !identity) {
+      injectDirectorPrompt('', 1);
+      return;
+    }
+
+    const existedBefore = await hasCharacterState(identity.characterKey);
+    if (!existedBefore && !settings.autoBootstrapFromWorldInfo) {
+      // 未录入且关闭了新角色自动建档时，保持空白不注入
       injectDirectorPrompt('', 1);
       return;
     }
@@ -332,6 +409,10 @@ export async function humanPulseIntercept(chat, contextSize, abort, type) {
       return saveCharacterState(identity.characterKey, afterTime);
     });
 
+    if (!existedBefore && settings.autoBootstrapFromWorldInfo) {
+      bootstrapCharacter(identity.characterKey, false).catch(() => {});
+    }
+
     runtime.activeCharacterKey = identity.characterKey;
     runtime.activeState = evolvedState;
 
@@ -353,7 +434,7 @@ export async function humanPulseIntercept(chat, contextSize, abort, type) {
 }
 
 /**
- * 回复落地后：自动识别在场的已有角色，通过 AI（或本地兜底）严格按规则更新每个角色的情绪参数。
+ * 回复落地后：自动识别在场的已有角色（若开启新角色自动录入则自动建档当前主角色），通过 AI 严格按规则更新每个角色的情绪参数。
  */
 export async function runAutoTuneForRecentChat() {
   return enqueueTask(async () => {
@@ -364,15 +445,16 @@ export async function runAutoTuneForRecentChat() {
     const recentMessages = getRecentMessages(6);
     if (recentMessages.length === 0) return;
 
-    // 确保主活跃角色已入库
+    let newlyAutoEnrolledKey = null;
     if (identity) {
       const existed = await hasCharacterState(identity.characterKey);
-      if (!existed) {
+      if (!existed && settings.autoBootstrapFromWorldInfo) {
         const init = await getCharacterState(identity.characterKey, {
           characterName: identity.characterName,
           characterId: identity.characterId,
         });
         await saveCharacterState(identity.characterKey, init);
+        newlyAutoEnrolledKey = identity.characterKey;
       }
     }
 
@@ -457,6 +539,9 @@ export async function runAutoTuneForRecentChat() {
 
     runtime.statusMessage = `已完成本轮情绪自动调参（角色：${tunedNames.join('、')}）`;
     notifyListeners();
+    if (newlyAutoEnrolledKey) {
+      bootstrapCharacter(newlyAutoEnrolledKey, false).catch(() => {});
+    }
   });
 }
 
@@ -796,7 +881,9 @@ export const humanPulseController = Object.freeze({
   subscribe,
   getEffectiveDate,
   syncActiveCharacter,
+  enrollCurrentCharacter,
   ensureCharacterProfile,
+  deleteCharacterProfile,
   bootstrapCharacter,
   runAutoTuneForRecentChat,
   updateCharacterFromUI,

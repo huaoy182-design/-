@@ -42,6 +42,176 @@
   padding: 8px 4px 12px;
 }
 
+/* ==================== 手机优先全屏居中弹窗与分离式悬浮胶囊 ==================== */
+.hp-fab-shell {
+  display: inline-flex;
+  align-items: stretch;
+  border-radius: 999px;
+  overflow: hidden;
+}
+
+.hp-fab-grip {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 0 8px 0 11px;
+  color: rgba(203, 213, 225, 0.78);
+  font-size: 13px;
+  cursor: grab;
+  touch-action: none;
+  user-select: none;
+  border-right: 1px solid rgba(148, 163, 184, 0.22);
+}
+
+.hp-fab-open {
+  -webkit-appearance: none;
+  appearance: none;
+  border: none;
+  background: transparent;
+  color: #f8fafc;
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  min-height: 42px;
+  padding: 7px 14px 7px 10px;
+  font-size: 12px;
+  font-weight: 700;
+  cursor: pointer;
+  touch-action: manipulation;
+  user-select: none;
+  white-space: nowrap;
+}
+
+.hp-modal-scroll {
+  flex: 1 1 auto;
+  overflow-y: auto;
+  overflow-x: hidden;
+  -webkit-overflow-scrolling: touch;
+  touch-action: pan-y;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding-right: 2px;
+}
+
+/* 初始空白状态与角色名录卡片（点进角色才显示属性） */
+.hp-empty-roster {
+  padding: 26px 16px;
+  border-radius: 14px;
+  background: rgba(15, 23, 42, 0.62);
+  border: 1px dashed rgba(167, 139, 250, 0.42);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  text-align: center;
+  gap: 10px;
+}
+
+.hp-empty-icon {
+  font-size: 32px;
+  line-height: 1;
+}
+
+.hp-empty-title {
+  font-size: 15px;
+  font-weight: 800;
+  color: #f8fafc;
+}
+
+.hp-roster-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.hp-roster-card {
+  padding: 12px 13px;
+  border-radius: 13px;
+  background: linear-gradient(135deg, rgba(30, 41, 59, 0.84), rgba(49, 46, 129, 0.36));
+  border: 1px solid rgba(167, 139, 250, 0.35);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  cursor: pointer;
+  touch-action: manipulation;
+  transition: all 0.16s ease;
+}
+
+.hp-roster-card:hover {
+  border-color: rgba(196, 181, 253, 0.88);
+  background: linear-gradient(135deg, rgba(49, 46, 129, 0.58), rgba(88, 28, 135, 0.42));
+}
+
+.hp-roster-card-main {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+  flex: 1 1 auto;
+}
+
+.hp-roster-name {
+  font-size: 14px;
+  font-weight: 800;
+  color: #ffffff;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.hp-roster-enter-tag {
+  font-size: 11px;
+  font-weight: 700;
+  color: #ddd6fe;
+  padding: 4px 9px;
+  border-radius: 999px;
+  background: rgba(139, 92, 246, 0.25);
+  border: 1px solid rgba(167, 139, 250, 0.45);
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+.hp-back-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 8px 10px;
+  border-radius: 11px;
+  background: rgba(15, 23, 42, 0.82);
+  border: 1px solid rgba(167, 139, 250, 0.35);
+}
+
+.hp-ext-drawer {
+  border-radius: 10px;
+  border: 1px solid rgba(148, 163, 184, 0.24);
+  background: rgba(15, 23, 42, 0.45);
+  overflow: hidden;
+  margin-bottom: 8px;
+}
+
+.hp-ext-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  min-height: 42px;
+  padding: 8px 12px;
+  cursor: pointer;
+  touch-action: manipulation;
+  user-select: none;
+  background: rgba(30, 41, 59, 0.65);
+}
+
+.hp-ext-body {
+  padding: 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
 /* ==================== 悬浮流光胶囊与独立浮窗 ==================== */
 .hp-hud-fab-extreme {
   animation: hp-pulse-ring 1.9s infinite;

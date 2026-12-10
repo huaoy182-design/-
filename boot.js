@@ -7,7 +7,7 @@
  * 3. 动态挂载带版本号的 `style.css` 与 `index.js`。
  */
 
-export const HUMANPULSE_BUILD_VERSION = '1.1.0';
+export const HUMANPULSE_BUILD_VERSION = '1.2.0';
 
 const PULSE_ASSETS = Object.freeze([
   './style.css',

@@ -6,6 +6,6 @@
   "js": "boot.js",
   "css": "style.css",
   "author": "HumanPulse Team",
-  "version": "1.1.0",
+  "version": "1.2.0",
   "generate_interceptor": "humanPulseIntercept"
 }

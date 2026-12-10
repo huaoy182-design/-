@@ -14,6 +14,8 @@ import {
 import { callPulseLLM, fetchAvailableModels, testPulseApiConnection } from '../adapters/apiClient.js';
 import {
   applyManualInjectionNow,
+  deleteCharacterProfile,
+  enrollCurrentCharacter,
   ensureCharacterProfile,
   getRuntimeSnapshot,
   humanPulseIntercept,
@@ -206,6 +208,14 @@ describe('HumanPulse 端到端全链路与静态架构守卫验收', () => {
     await initHumanPulse();
     await waitForPulseQueue();
 
+    // 初始加载时绝不擅自预建当前聊天角色（此时只存在我们显式提前建档的“素秋”，美咲尚未录入）
+    expect((await listAllCharacters()).map((c) => c.characterKey)).toEqual(['素秋']);
+
+    // 用户点击「一键录入当前聊天角色」后，自动读取角色卡与世界书建档
+    const enrolled = await enrollCurrentCharacter({ readWorldInfo: true });
+    expect(enrolled.ok).toBe(true);
+    await waitForPulseQueue();
+
     const afterBoot = await getCharacterState('misaki.png');
     expect(afterBoot.traits.attachment).toBe(85);
     expect(afterBoot.affect.intimacy).toBe(76);
@@ -275,7 +285,13 @@ describe('HumanPulse 端到端全链路与静态架构守卫验收', () => {
 
     await updateSettings(createDefaultSettings({ autoBootstrapFromWorldInfo: false }));
     await initHumanPulse();
+    // 初始安装未录入任何角色前，名录完全为空
+    expect(await listAllCharacters()).toHaveLength(0);
+
+    // 显式录入美咲与素秋
+    await enrollCurrentCharacter({ readWorldInfo: false });
     await ensureCharacterProfile('素秋', '素秋');
+    expect(await listAllCharacters()).toHaveLength(2);
 
     // 1) 手动直接将亲密度调到 88、害羞调到 91 并单项锁定害羞（验证不受单轮步长限制，且立即同步亲密期与注入块）
     const afterIntimacy = await setCharacterAffectValue('misaki.png', 'intimacy', 88, { recordLog: true });
@@ -340,6 +356,11 @@ describe('HumanPulse 端到端全链路与静态架构守卫验收', () => {
     expect(unlocked.manualLocks.lockedAffectKeys).toHaveLength(0);
     const promptNow = await applyManualInjectionNow('misaki.png');
     expect(promptNow).toContain('89');
+
+    // 5) 移除角色后可回到空名录
+    await deleteCharacterProfile('misaki.png');
+    await deleteCharacterProfile('素秋');
+    expect(await listAllCharacters()).toHaveLength(0);
   });
 
   it('4. 静态架构守卫：零运行时依赖、全相对 .js 导入、core 零宿主依赖、CSS 全 .hp- 命名空间隔离', () => {

@@ -1,11 +1,13 @@
 /**
- * @fileoverview HumanPulse（心脉）流光毛玻璃悬浮胶囊与一角色一独立沙盒调音台。
+ * @fileoverview HumanPulse（心脉）v1.2.0 移动端防吞点击全屏弹窗 + 「初始空白名录 → 录入角色 → 点进角色才看属性」两级调音台。
  *
- * 特性：
- * 1. 视口级安全挂载：自动检测 `body` transform/filter 陷阱并回退 `document.documentElement`，全属性 `!important` 免疫任何主题覆盖与旧 CSS 缓存。
- * 2. 动态情绪光环：悬浮胶囊光点与发光边框随当前角色主导情绪实时变色，进入 `>=85 / <=14` 极端爆发区时触发呼吸脉冲。
- * 3. 多角色横向胶囊切换（一角色一面板）：随时查看和微调任意已建档角色的 12 维情绪，也可一键扫描添加当前对话新角色。
- * 4. 0ms 实时导演预览窗：拖动任一滑块哪怕 1 点，下方立即刷新定量表演指标、微表情锚点与极端接管横幅。
+ * 核心移动端与交互保证：
+ * 1. 悬浮胶囊与弹窗彻底解耦挂载于 `document.body`：
+ *    - 胶囊左侧 `⠿` 专职拖拽，右侧主按钮为原生 `<button type="button">`（`touch-action: manipulation` + `touchend`/`click` 双通道防吞点击），手机端轻点 100% 秒开弹窗；
+ *    - 弹窗采用独立全屏居中遮罩（`z-index: 2147483646`），自动校准 `body` transform/filter 偏移，内部原生顺滑竖向触控滚动（`-webkit-overflow-scrolling: touch`）。
+ * 2. 严格两级角色名录架构：
+ *    - 初始界面完全空白（无预置假角色、不堆砌任何属性滑块）；
+ *    - 录入新角色后生成独立角色卡片，**唯有点击进入该角色卡片**，才展开该角色的 12 维情绪属性、手动微调、单项锁定与 7 维性格基底。
  */
 
 import {
@@ -14,7 +16,6 @@ import {
   TRAIT_KEYS,
   TRAIT_SPECS,
   clamp,
-  createDefaultCharacterState,
   normalizeCharacterState,
   normalizeSettings,
   round1,
@@ -49,6 +50,14 @@ const AFFECT_GROUPS = Object.freeze([
   },
 ]);
 
+const BASELINE_SPECS = Object.freeze([
+  { key: 'valence', label: '稳态基准·愉悦度 (-60~60)', min: -60, max: 60 },
+  { key: 'arousal', label: '稳态基准·唤醒度 (5~70)', min: 5, max: 70 },
+  { key: 'energy', label: '稳态基准·精力 (30~100)', min: 30, max: 100 },
+  { key: 'trust', label: '稳态基准·信任度 (10~95)', min: 10, max: 95 },
+  { key: 'vulnerability', label: '稳态基准·脆弱度 (5~65)', min: 5, max: 65 },
+]);
+
 /** @type {(() => Promise<void>) | null} */
 let externalOpenAndResetFn = null;
 
@@ -68,30 +77,35 @@ function fmtScore(n) {
   return Number.isFinite(n) ? (Number.isInteger(n) ? String(n) : n.toFixed(1)) : '0';
 }
 
-function resolveViewportHost() {
-  if (typeof document === 'undefined') return null;
-  const body = document.body;
-  const html = document.documentElement;
-  if (!body) return html || null;
-  if (typeof window !== 'undefined' && typeof window.getComputedStyle === 'function') {
-    try {
-      const cs = window.getComputedStyle(body);
-      const trapped =
-        (cs.transform && cs.transform !== 'none') ||
-        (cs.filter && cs.filter !== 'none') ||
-        (cs.backdropFilter && cs.backdropFilter !== 'none') ||
-        (cs.perspective && cs.perspective !== 'none') ||
-        (cs.contain && cs.contain !== 'none');
-      if (trapped && html) return html;
-    } catch {
-      // ignore
-    }
-  }
-  return body;
+/**
+ * 绑定移动端 100% 不丢点击的触控+鼠标处理器（防止酒馆外层手势拦截合成 click，同时 320ms 去重防连跳）。
+ * @param {HTMLElement} target
+ * @param {(ev: Event) => void} handler
+ */
+function bindMobileSafeTap(target, handler) {
+  let lastFire = 0;
+  const invoke = (ev) => {
+    const now = Date.now();
+    if (now - lastFire < 320) return;
+    lastFire = now;
+    handler(ev);
+  };
+  target.addEventListener(
+    'touchend',
+    (e) => {
+      e.stopPropagation();
+      invoke(e);
+    },
+    { passive: true },
+  );
+  target.addEventListener('click', (e) => {
+    e.stopPropagation();
+    invoke(e);
+  });
 }
 
 /**
- * 供外部设置面板或魔法棒菜单强制复位并弹出悬浮沙盒。
+ * 供外部设置抽屉或魔法棒菜单强制复位悬浮按钮并立即弹出角色名录弹窗。
  */
 export async function forceOpenAndResetFloatingHud() {
   if (typeof externalOpenAndResetFn === 'function') {
@@ -100,174 +114,304 @@ export async function forceOpenAndResetFloatingHud() {
 }
 
 /**
- * 幂等挂载 HumanPulse 流光悬浮胶囊与多角色情绪调音台。
+ * 幂等挂载 HumanPulse 悬浮流光胶囊与全屏居中两级角色弹窗。
  * @param {Record<string, any>} controller
  */
 export function mountFloatingHud(controller) {
-  const host = resolveViewportHost();
-  if (typeof document === 'undefined' || !host || !controller) return false;
-  if (document.querySelector('.hp-hud-root')) return true;
+  if (typeof document === 'undefined' || !document.body || !controller) return false;
+  if (document.getElementById('hp-fab-host')) return true;
 
-  const hudRoot = el('div', 'hp-hud-root');
+  // ==================== 1. 分离式悬浮胶囊（直接挂载于 document.body） ====================
+  const fabHost = el('div', 'hp-hud-root');
+  fabHost.id = 'hp-fab-host';
   let posRight = 12;
   let posBottom = 104;
 
-  const applyHudPos = (rightPx, bottomPx, visible = true) => {
-    hudRoot.style.cssText =
-      `position:fixed !important;right:${Math.round(rightPx)}px !important;bottom:${Math.round(bottomPx)}px !important;` +
+  const applyFabPos = (rightPx, bottomPx, visible = true) => {
+    let offsetRight = Math.round(rightPx);
+    let offsetBottom = Math.round(bottomPx);
+    // 校准部分酒馆主题在 body 上加 transform/filter 导致的坐标偏移
+    if (typeof window !== 'undefined' && document.body) {
+      try {
+        const cs = window.getComputedStyle(document.body);
+        const hasTrap =
+          (cs.transform && cs.transform !== 'none') ||
+          (cs.filter && cs.filter !== 'none') ||
+          (cs.backdropFilter && cs.backdropFilter !== 'none');
+        if (hasTrap) {
+          const br = document.body.getBoundingClientRect();
+          offsetRight = Math.round(rightPx - (window.innerWidth - br.right));
+          offsetBottom = Math.round(bottomPx - (window.innerHeight - br.bottom));
+        }
+      } catch {
+        // ignore
+      }
+    }
+    fabHost.style.cssText =
+      `position:fixed !important;right:${offsetRight}px !important;bottom:${offsetBottom}px !important;` +
       'top:auto !important;left:auto !important;width:auto !important;height:auto !important;' +
-      'z-index:2147483642 !important;box-sizing:border-box !important;touch-action:none !important;' +
+      'z-index:2147483640 !important;box-sizing:border-box !important;' +
       'visibility:visible !important;opacity:1 !important;pointer-events:auto !important;transform:none !important;' +
       `display:${visible ? 'block' : 'none'} !important;`;
   };
 
   try {
-    const rawPos = typeof localStorage !== 'undefined' ? localStorage.getItem('hp_hud_pos_v1') : null;
+    const rawPos = typeof localStorage !== 'undefined' ? localStorage.getItem('hp_hud_pos_v2') : null;
     if (rawPos && typeof window !== 'undefined' && window.innerWidth > 120 && window.innerHeight > 160) {
       const p = JSON.parse(rawPos);
       if (p && Number.isFinite(p.right) && Number.isFinite(p.bottom)) {
-        posRight = clamp(p.right, 6, Math.max(6, window.innerWidth - 130), 12);
+        posRight = clamp(p.right, 6, Math.max(6, window.innerWidth - 140), 12);
         posBottom = clamp(p.bottom, 64, Math.max(64, window.innerHeight - 80), 104);
       }
     }
   } catch {
     // ignore
   }
-  applyHudPos(posRight, posBottom, true);
+  applyFabPos(posRight, posBottom, true);
 
-  // ==================== 1. 悬浮流光胶囊按钮 ====================
-  const fab = el('div', 'hp-hud-fab');
-  fab.setAttribute('role', 'button');
-  fab.setAttribute('tabindex', '0');
-  fab.setAttribute('aria-label', '打开 HumanPulse 心脉角色情绪调音台');
-
-  const styleFab = (accentColor = '#a78bfa', isExtreme = false) => {
-    fab.classList.toggle('hp-hud-fab-extreme', isExtreme);
-    fab.style.cssText =
-      'display:inline-flex !important;align-items:center !important;gap:7px !important;' +
-      'min-height:42px !important;max-width:calc(100vw - 24px) !important;padding:7px 14px !important;' +
+  const fabShell = el('div', 'hp-fab-shell');
+  const styleFabShell = (accentColor = '#a78bfa', isExtreme = false) => {
+    fabShell.classList.toggle('hp-hud-fab-extreme', isExtreme);
+    fabShell.style.cssText =
+      'display:inline-flex !important;align-items:stretch !important;max-width:calc(100vw - 20px) !important;' +
       `border-radius:999px !important;border:1.5px solid ${accentColor} !important;` +
-      'background:linear-gradient(135deg,rgba(15,23,42,0.95),rgba(30,27,75,0.93)) !important;' +
-      'color:#f8fafc !important;font-size:12px !important;font-weight:700 !important;cursor:pointer !important;' +
-      `box-shadow:0 8px 24px rgba(0,0,0,0.65),0 0 14px ${accentColor}55 !important;` +
-      'backdrop-filter:blur(12px) !important;user-select:none !important;white-space:nowrap !important;';
+      'background:linear-gradient(135deg,rgba(15,23,42,0.96),rgba(30,27,75,0.95)) !important;' +
+      `box-shadow:0 8px 24px rgba(0,0,0,0.68),0 0 14px ${accentColor}55 !important;` +
+      'backdrop-filter:blur(12px) !important;overflow:hidden !important;pointer-events:auto !important;';
   };
-  styleFab('#a78bfa', false);
+  styleFabShell('#a78bfa', false);
+
+  // 左侧独立拖拽手柄 `⠿`（与主点击按钮物理分离，彻底杜绝手机端点击被拖拽吞掉）
+  const fabGrip = el('span', 'hp-fab-grip', '⠿');
+  fabGrip.title = '按住此手柄拖动悬浮球位置';
+
+  // 右侧原生 <button> 开启按钮（纯点击零拖拽拦截，100% 手机秒开）
+  const fabOpenBtn = /** @type {HTMLButtonElement} */ (el('button', 'hp-fab-open'));
+  fabOpenBtn.type = 'button';
+  fabOpenBtn.setAttribute('aria-label', '打开 HumanPulse 心脉角色面板');
 
   const fabOrb = el('span', '');
   fabOrb.style.cssText =
-    'width:10px !important;height:10px !important;border-radius:50% !important;background:#a78bfa !important;flex-shrink:0 !important;display:inline-block !important;box-shadow:0 0 8px #a78bfa !important;';
-  const fabText = el('span', '', '💓 心脉情绪面板');
+    'width:9px !important;height:9px !important;border-radius:50% !important;background:#a78bfa !important;flex-shrink:0 !important;display:inline-block !important;box-shadow:0 0 8px #a78bfa !important;';
+  const fabText = el('span', '', '💓 心脉面板');
   fabText.style.cssText = 'color:#f8fafc !important;font-size:12px !important;font-weight:700 !important;';
-  fab.appendChild(fabOrb);
-  fab.appendChild(fabText);
+  fabOpenBtn.appendChild(fabOrb);
+  fabOpenBtn.appendChild(fabText);
 
-  // ==================== 2. 展开式毛玻璃情绪沙盒抽屉 ====================
-  const drawer = el('div', 'hp-hud-drawer hp-hidden');
-  const setDrawerOpen = (open) => {
-    drawer.classList.toggle('hp-hidden', !open);
-    drawer.style.cssText =
-      'position:fixed !important;right:10px !important;bottom:154px !important;top:auto !important;left:auto !important;' +
-      'width:min(410px,calc(100vw - 20px)) !important;max-height:min(76vh,660px) !important;' +
-      'overflow-y:auto !important;overflow-x:hidden !important;padding:14px !important;border-radius:18px !important;' +
-      'border:1px solid rgba(167,139,250,0.45) !important;' +
-      'background:linear-gradient(165deg,rgba(11,15,29,0.97),rgba(23,20,52,0.97)) !important;' +
-      'color:#e2e8f0 !important;box-shadow:0 18px 48px rgba(0,0,0,0.78),0 0 24px rgba(139,92,246,0.2) !important;' +
-      'backdrop-filter:blur(18px) saturate(160%) !important;flex-direction:column !important;gap:10px !important;' +
-      'z-index:2147483643 !important;box-sizing:border-box !important;' +
+  fabShell.appendChild(fabGrip);
+  fabShell.appendChild(fabOpenBtn);
+  fabHost.appendChild(fabShell);
+  document.body.appendChild(fabHost);
+
+  // ==================== 2. 独立全屏居中弹窗遮罩（直接挂载于 document.body 末尾） ====================
+  const modalBackdrop = el('div', 'hp-hud-root hp-hidden');
+  modalBackdrop.id = 'hp-modal-backdrop';
+
+  const modalDialog = el('div', 'hp-modal-dialog');
+  modalDialog.style.cssText =
+    'width:min(430px,calc(100vw - 20px)) !important;max-height:min(86vh,700px) !important;' +
+    'display:flex !important;flex-direction:column !important;gap:10px !important;padding:14px !important;' +
+    'border-radius:18px !important;border:1px solid rgba(167,139,250,0.5) !important;' +
+    'background:linear-gradient(165deg,rgba(11,15,29,0.98),rgba(23,20,52,0.98)) !important;' +
+    'color:#e2e8f0 !important;box-shadow:0 22px 56px rgba(0,0,0,0.85),0 0 28px rgba(139,92,246,0.24) !important;' +
+    'box-sizing:border-box !important;overflow:hidden !important;pointer-events:auto !important;';
+
+  const setModalOpen = (open) => {
+    modalBackdrop.classList.toggle('hp-hidden', !open);
+    if (open && document.body && modalBackdrop.parentElement !== document.body) {
+      document.body.appendChild(modalBackdrop);
+    } else if (open && document.body && document.body.lastElementChild !== modalBackdrop) {
+      // 确保弹窗永远位于 body 最顶层，不被酒馆后打开的顶栏抽屉遮挡
+      document.body.appendChild(modalBackdrop);
+    }
+    let topPx = 0;
+    let leftPx = 0;
+    let vpW = '100vw';
+    let vpH = '100dvh';
+    if (open && typeof window !== 'undefined' && document.body) {
+      try {
+        const cs = window.getComputedStyle(document.body);
+        const hasTrap =
+          (cs.transform && cs.transform !== 'none') ||
+          (cs.filter && cs.filter !== 'none') ||
+          (cs.backdropFilter && cs.backdropFilter !== 'none');
+        if (hasTrap) {
+          const br = document.body.getBoundingClientRect();
+          topPx = Math.round(-br.top);
+          leftPx = Math.round(-br.left);
+          vpW = `${window.innerWidth}px`;
+          vpH = `${window.innerHeight}px`;
+        }
+      } catch {
+        // ignore
+      }
+    }
+    modalBackdrop.style.cssText =
+      `position:fixed !important;top:${topPx}px !important;left:${leftPx}px !important;` +
+      `width:${vpW} !important;height:${vpH} !important;` +
+      'z-index:2147483646 !important;background:rgba(2,6,23,0.74) !important;' +
+      'backdrop-filter:blur(5px) !important;padding:10px !important;box-sizing:border-box !important;' +
+      'align-items:center !important;justify-content:center !important;' +
+      'visibility:visible !important;opacity:1 !important;pointer-events:auto !important;' +
       `display:${open ? 'flex' : 'none'} !important;`;
   };
-  setDrawerOpen(false);
+  setModalOpen(false);
+  modalBackdrop.appendChild(modalDialog);
+  document.body.appendChild(modalBackdrop);
 
-  // 顶栏
+  // 点击半透明背景空白处关闭弹窗（不拦截内部点击）
+  modalBackdrop.addEventListener('click', (e) => {
+    if (e.target === modalBackdrop) {
+      isOpen = false;
+      setModalOpen(false);
+    }
+  });
+
+  // ==================== 弹窗固定顶栏 ====================
   const header = el('div', 'hp-hud-header');
   const brand = el('div', 'hp-brand-wrap');
-  brand.appendChild(el('span', 'hp-brand-title', '💓 HumanPulse 心脉调音台'));
-  brand.appendChild(el('span', 'hp-ver-pill', 'v1.1.0'));
+  brand.appendChild(el('span', 'hp-brand-title', '💓 HumanPulse 心脉'));
+  brand.appendChild(el('span', 'hp-ver-pill', 'v1.2.0'));
   const headerRight = el('div', 'hp-btn-row');
-  const btnRefresh = el('button', 'hp-icon-btn', '↻');
-  btnRefresh.type = 'button';
-  btnRefresh.title = '同步酒馆当前活跃角色';
-  const btnClose = el('button', 'hp-icon-btn', '×');
+  const btnGoSettings = /** @type {HTMLButtonElement} */ (el('button', 'hp-btn', '⚙️ API设置'));
+  btnGoSettings.type = 'button';
+  btnGoSettings.style.minHeight = '32px';
+  btnGoSettings.style.padding = '3px 10px';
+  btnGoSettings.style.fontSize = '11px';
+  const btnClose = /** @type {HTMLButtonElement} */ (el('button', 'hp-icon-btn', '×'));
   btnClose.type = 'button';
-  btnClose.title = '收起悬浮面板';
-  headerRight.appendChild(btnRefresh);
+  btnClose.title = '关闭弹窗';
+  headerRight.appendChild(btnGoSettings);
   headerRight.appendChild(btnClose);
   header.appendChild(brand);
   header.appendChild(headerRight);
-  drawer.appendChild(header);
+  modalDialog.appendChild(header);
 
-  // 多角色横向胶囊切换条（一角色一面板）
-  const charStripWrap = el('div', '');
-  const charStripHead = el('div', 'hp-row-between');
-  charStripHead.appendChild(el('span', 'hp-muted', '独立角色档案（点选切换角色，互不串联）'));
-  const btnAddChar = el('button', 'hp-btn', '+ 扫描/新建角色');
-  btnAddChar.type = 'button';
-  btnAddChar.style.minHeight = '28px';
-  btnAddChar.style.padding = '2px 9px';
-  btnAddChar.style.fontSize = '11px';
-  charStripHead.appendChild(btnAddChar);
-  const charStrip = el('div', 'hp-char-strip');
-  charStripWrap.appendChild(charStripHead);
-  charStripWrap.appendChild(charStrip);
-  drawer.appendChild(charStripWrap);
-
-  // 手动新建在场角色迷你输入框（默认收起）
-  const addCharBox = el('div', 'hp-card hp-hidden');
-  const addCharInput = /** @type {HTMLInputElement} */ (el('input', 'hp-input'));
-  addCharInput.type = 'text';
-  addCharInput.placeholder = '输入故事中新出场的角色名字（如：美咲 / 学姐）';
-  const addCharSelect = /** @type {HTMLSelectElement} */ (el('select', 'hp-select'));
-  const addCharBtns = el('div', 'hp-btn-row');
-  const btnConfirmAddChar = el('button', 'hp-btn hp-btn-primary', '创建该角色独立情绪面板');
-  btnConfirmAddChar.type = 'button';
-  const btnCancelAddChar = el('button', 'hp-btn', '取消');
-  btnCancelAddChar.type = 'button';
-  addCharBtns.appendChild(btnConfirmAddChar);
-  addCharBtns.appendChild(btnCancelAddChar);
-  addCharBox.appendChild(el('div', 'hp-label', '从酒馆角色库选择或直接手填新出场角色名：'));
-  addCharBox.appendChild(addCharSelect);
-  addCharBox.appendChild(addCharInput);
-  addCharBox.appendChild(addCharBtns);
-  drawer.appendChild(addCharBox);
-
-  // 状态提示条
   const statusBanner = el('div', 'hp-status-banner', '心脉引擎已就绪');
-  drawer.appendChild(statusBanner);
+  modalDialog.appendChild(statusBanner);
 
-  // 3 大子视图导航 Tab
-  const navTabs = el('div', 'hp-nav-tabs');
-  const tabBtnMixer = el('button', 'hp-nav-btn hp-nav-btn-active', '🎛️ 情绪调音台');
+  // 内部竖向滚动容器（含 3 个互斥主视图：1. 角色列表主页[默认空白] / 2. 角色专属属性页[点进角色才可见] / 3. API与全局设置页）
+  const scrollWrap = el('div', 'hp-modal-scroll');
+  modalDialog.appendChild(scrollWrap);
+
+  const viewRoster = el('div', 'hp-drawer-body');
+  const viewDetail = el('div', 'hp-drawer-body hp-hidden');
+  const viewSettings = el('div', 'hp-drawer-body hp-hidden');
+  scrollWrap.appendChild(viewRoster);
+  scrollWrap.appendChild(viewDetail);
+  scrollWrap.appendChild(viewSettings);
+
+  // ==================== 主视图 A：角色名录主页（初始完全空白，不展示任何属性滑块） ====================
+  const rosterTopRow = el('div', 'hp-row-between');
+  const rosterCountTitle = el('span', 'hp-section-title', '📋 已录入角色档案');
+  const btnToggleEnrollForm = /** @type {HTMLButtonElement} */ (el('button', 'hp-btn hp-btn-primary', '➕ 录入新角色'));
+  btnToggleEnrollForm.type = 'button';
+  btnToggleEnrollForm.style.minHeight = '32px';
+  btnToggleEnrollForm.style.padding = '4px 11px';
+  rosterTopRow.appendChild(rosterCountTitle);
+  rosterTopRow.appendChild(btnToggleEnrollForm);
+  viewRoster.appendChild(rosterTopRow);
+
+  // 手动/角色库录入折叠面板
+  const enrollBox = el('div', 'hp-card hp-hidden');
+  enrollBox.appendChild(el('div', 'hp-section-title', '➕ 录入新角色到面板'));
+  const enrollSelect = /** @type {HTMLSelectElement} */ (el('select', 'hp-select'));
+  const enrollInput = /** @type {HTMLInputElement} */ (el('input', 'hp-input'));
+  enrollInput.type = 'text';
+  enrollInput.placeholder = '输入角色名字（如：美咲 / 素秋 / 学姐）';
+  const enrollReadLoreWrap = el('label', 'hp-switch');
+  const chkEnrollReadLore = /** @type {HTMLInputElement} */ (el('input'));
+  chkEnrollReadLore.type = 'checkbox';
+  chkEnrollReadLore.checked = true;
+  enrollReadLoreWrap.appendChild(chkEnrollReadLore);
+  enrollReadLoreWrap.appendChild(el('span', '', '同时读取角色卡与世界书自动完善性格基底'));
+  const enrollBtns = el('div', 'hp-btn-grid');
+  const btnConfirmEnroll = /** @type {HTMLButtonElement} */ (el('button', 'hp-btn hp-btn-primary', '✅ 确认录入角色'));
+  btnConfirmEnroll.type = 'button';
+  const btnCancelEnroll = /** @type {HTMLButtonElement} */ (el('button', 'hp-btn', '取消'));
+  btnCancelEnroll.type = 'button';
+  enrollBtns.appendChild(btnConfirmEnroll);
+  enrollBtns.appendChild(btnCancelEnroll);
+  enrollBox.appendChild(el('div', 'hp-label', '从酒馆角色库点选，或直接在下方输入名字：'));
+  enrollBox.appendChild(enrollSelect);
+  enrollBox.appendChild(enrollInput);
+  enrollBox.appendChild(enrollReadLoreWrap);
+  enrollBox.appendChild(enrollBtns);
+  viewRoster.appendChild(enrollBox);
+
+  // 一键录入当前正在聊天的未录入角色快捷提示卡
+  const quickEnrollCurrentBox = el('div', 'hp-card hp-hidden');
+  const quickEnrollCurrentBtn = /** @type {HTMLButtonElement} */ (
+    el('button', 'hp-btn hp-btn-primary hp-btn-full', '✨ 一键录入当前聊天角色')
+  );
+  quickEnrollCurrentBtn.type = 'button';
+  quickEnrollCurrentBox.appendChild(quickEnrollCurrentBtn);
+  viewRoster.appendChild(quickEnrollCurrentBox);
+
+  // 空状态占位框（0 个角色时显示，完全不出现任何属性条）
+  const emptyRosterBox = el('div', 'hp-empty-roster');
+  emptyRosterBox.appendChild(el('div', 'hp-empty-icon', '📭'));
+  emptyRosterBox.appendChild(el('div', 'hp-empty-title', '当前尚未录入任何角色'));
+  emptyRosterBox.appendChild(
+    el(
+      'div',
+      'hp-muted',
+      '初始面板为空。请点击上方「➕ 录入新角色」（或开启自动建档后与新角色对话），录入后点击角色卡片即可进入查看和手动调节该角色的全部属性。',
+    ),
+  );
+  viewRoster.appendChild(emptyRosterBox);
+
+  // 已录入角色卡片容器
+  const rosterListBox = el('div', 'hp-roster-list hp-hidden');
+  viewRoster.appendChild(rosterListBox);
+
+  // ==================== 主视图 B：单个角色专属属性详情页（唯有点击角色卡片后才进入） ====================
+  const detailBackBar = el('div', 'hp-back-bar');
+  const btnBackToRoster = /** @type {HTMLButtonElement} */ (el('button', 'hp-btn', '← 返回角色列表'));
+  btnBackToRoster.type = 'button';
+  btnBackToRoster.style.minHeight = '32px';
+  btnBackToRoster.style.padding = '4px 10px';
+  const detailCharTitle = el('span', 'hp-slider-name', '');
+  const btnDeleteChar = /** @type {HTMLButtonElement} */ (el('button', 'hp-btn hp-btn-danger', '🗑️ 移除'));
+  btnDeleteChar.type = 'button';
+  btnDeleteChar.style.minHeight = '32px';
+  btnDeleteChar.style.padding = '4px 9px';
+  btnDeleteChar.style.fontSize = '11px';
+  detailBackBar.appendChild(btnBackToRoster);
+  detailBackBar.appendChild(detailCharTitle);
+  detailBackBar.appendChild(btnDeleteChar);
+  viewDetail.appendChild(detailBackBar);
+
+  // 角色详情内子 Tab（12维情绪属性调音台 / AI脉搏 & 7维性格基底）
+  const detailTabs = el('div', 'hp-nav-tabs');
+  detailTabs.style.gridTemplateColumns = 'repeat(2, minmax(0, 1fr))';
+  const tabBtnMixer = /** @type {HTMLButtonElement} */ (
+    el('button', 'hp-nav-btn hp-nav-btn-active', '🎛️ 情绪属性与手动微调')
+  );
   tabBtnMixer.type = 'button';
-  const tabBtnLogs = el('button', 'hp-nav-btn', '🧬 AI脉搏 & 基底');
+  const tabBtnLogs = /** @type {HTMLButtonElement} */ (
+    el('button', 'hp-nav-btn', '🧬 AI脉搏 & 7维基底')
+  );
   tabBtnLogs.type = 'button';
-  const tabBtnApi = el('button', 'hp-nav-btn', '⚡ 主力API设置');
-  tabBtnApi.type = 'button';
-  navTabs.appendChild(tabBtnMixer);
-  navTabs.appendChild(tabBtnLogs);
-  navTabs.appendChild(tabBtnApi);
-  drawer.appendChild(navTabs);
+  detailTabs.appendChild(tabBtnMixer);
+  detailTabs.appendChild(tabBtnLogs);
+  viewDetail.appendChild(detailTabs);
 
   const panelMixer = el('div', 'hp-drawer-body');
   const panelLogs = el('div', 'hp-drawer-body hp-hidden');
-  const panelApi = el('div', 'hp-drawer-body hp-hidden');
-  drawer.appendChild(panelMixer);
-  drawer.appendChild(panelLogs);
-  drawer.appendChild(panelApi);
+  viewDetail.appendChild(panelMixer);
+  viewDetail.appendChild(panelLogs);
 
-  const switchSubTab = (which) => {
-    tabBtnMixer.classList.toggle('hp-nav-btn-active', which === 'mixer');
-    tabBtnLogs.classList.toggle('hp-nav-btn-active', which === 'logs');
-    tabBtnApi.classList.toggle('hp-nav-btn-active', which === 'api');
-    panelMixer.classList.toggle('hp-hidden', which !== 'mixer');
-    panelLogs.classList.toggle('hp-hidden', which !== 'logs');
-    panelApi.classList.toggle('hp-hidden', which !== 'api');
+  const switchDetailTab = (sub) => {
+    tabBtnMixer.classList.toggle('hp-nav-btn-active', sub === 'mixer');
+    tabBtnLogs.classList.toggle('hp-nav-btn-active', sub === 'logs');
+    panelMixer.classList.toggle('hp-hidden', sub !== 'mixer');
+    panelLogs.classList.toggle('hp-hidden', sub !== 'logs');
   };
-  tabBtnMixer.addEventListener('click', () => switchSubTab('mixer'));
-  tabBtnLogs.addEventListener('click', () => switchSubTab('logs'));
-  tabBtnApi.addEventListener('click', () => switchSubTab('api'));
+  bindMobileSafeTap(tabBtnMixer, () => switchDetailTab('mixer'));
+  bindMobileSafeTap(tabBtnLogs, () => switchDetailTab('logs'));
 
-  // ==================== 子视图 1：情绪调音台 & 0ms 实时导演预览 ====================
+  // 角色英雄概览卡
   const heroCard = el('div', 'hp-hero-card');
   const heroTop = el('div', 'hp-row-between');
   const heroMain = el('div', 'hp-hero-main');
@@ -294,7 +438,7 @@ export function mountFloatingHud(controller) {
   const previewCard = el('div', 'hp-director-preview');
   const previewHead = el('div', 'hp-row-between');
   previewHead.appendChild(el('span', 'hp-section-title', '🎭 实时表演导演预览（每变动 1 点即时响应）'));
-  const btnToggleRawPrompt = el('button', 'hp-btn', '查看完整注入块');
+  const btnToggleRawPrompt = /** @type {HTMLButtonElement} */ (el('button', 'hp-btn', '查看注入原文'));
   btnToggleRawPrompt.type = 'button';
   btnToggleRawPrompt.style.minHeight = '26px';
   btnToggleRawPrompt.style.padding = '2px 8px';
@@ -331,15 +475,13 @@ export function mountFloatingHud(controller) {
 
   const rawPromptBox = el('pre', 'hp-code-preview hp-hidden', '');
   previewCard.appendChild(rawPromptBox);
-  btnToggleRawPrompt.addEventListener('click', () => {
-    rawPromptBox.classList.toggle('hp-hidden');
-  });
+  bindMobileSafeTap(btnToggleRawPrompt, () => rawPromptBox.classList.toggle('hp-hidden'));
   panelMixer.appendChild(previewCard);
 
-  // 手动调参与参数锁定控制台（支持随时手动微调、单参数🔒锁定或整角色纯手动控场）
+  // 手动调参与参数锁定控制台
   const manualBar = el('div', 'hp-manual-bar');
   const manualHead = el('div', 'hp-row-between');
-  manualHead.appendChild(el('span', 'hp-section-title', '🖐️ 手动调参与参数锁定控制'));
+  manualHead.appendChild(el('span', 'hp-section-title', '🖐️ 手动调参与锁定控制'));
   const manualModeBadge = el('span', 'hp-badge hp-badge-ok', '🤖 AI自动 + 可随时手调');
   manualHead.appendChild(manualModeBadge);
   manualBar.appendChild(manualHead);
@@ -349,34 +491,35 @@ export function mountFloatingHud(controller) {
   chkCharManualLock.type = 'checkbox';
   manualModeSwitchWrap.appendChild(chkCharManualLock);
   manualModeSwitchWrap.appendChild(
-    el('span', '', '开启「纯手动控场锁定」（冻结 AI 与时间自动增减，完全按手动数值演绎）'),
+    el('span', '', '开启「纯手动控场锁定」（冻结 AI 与时间自动增减，完全按手动值演绎）'),
   );
   manualBar.appendChild(manualModeSwitchWrap);
 
   const manualBarBtns = el('div', 'hp-btn-grid');
-  const btnApplyManualNow = el('button', 'hp-btn hp-btn-primary', '⚡ 立即应用手动参数到下一句');
+  const btnApplyManualNow = /** @type {HTMLButtonElement} */ (
+    el('button', 'hp-btn hp-btn-primary', '⚡ 立即应用到下一句')
+  );
   btnApplyManualNow.type = 'button';
-  const btnUnlockAllLocks = el('button', 'hp-btn', '🔓 一键解除全部参数锁');
+  const btnUnlockAllLocks = /** @type {HTMLButtonElement} */ (
+    el('button', 'hp-btn', '🔓 解除全部参数锁')
+  );
   btnUnlockAllLocks.type = 'button';
   manualBarBtns.appendChild(btnApplyManualNow);
   manualBarBtns.appendChild(btnUnlockAllLocks);
   manualBar.appendChild(manualBarBtns);
-  manualBar.appendChild(
-    el('div', 'hp-muted', '提示：直接拖滑块、点 ±1/±5 或点击右侧数字框手输精确值；点单项「🔓」可单独锁定该参数不被 AI 改写。'),
-  );
   panelMixer.appendChild(manualBar);
 
   // 快捷情境模拟按钮组
   const quickCard = el('div', 'hp-card');
   quickCard.appendChild(el('div', 'hp-section-title', '⚡ 快捷情境与时空模拟'));
   const quickGrid = el('div', 'hp-btn-grid');
-  const btnSim3Days = el('button', 'hp-btn', '⏳ 模拟分别 3 天（攒思念）');
+  const btnSim3Days = /** @type {HTMLButtonElement} */ (el('button', 'hp-btn', '⏳ 模拟分别 3 天（攒思念）'));
   btnSim3Days.type = 'button';
-  const btnSimNight = el('button', 'hp-btn', '🌙 切换深夜 02:00（降防线）');
+  const btnSimNight = /** @type {HTMLButtonElement} */ (el('button', 'hp-btn', '🌙 切换深夜 02:00（降防线）'));
   btnSimNight.type = 'button';
-  const btnSimComfort = el('button', 'hp-btn', '🤍 真诚温柔哄劝（消委屈）');
+  const btnSimComfort = /** @type {HTMLButtonElement} */ (el('button', 'hp-btn', '🤍 真诚温柔哄劝（消委屈）'));
   btnSimComfort.type = 'button';
-  const btnSimResetMood = el('button', 'hp-btn hp-btn-danger', '🔄 情绪回归角色基准');
+  const btnSimResetMood = /** @type {HTMLButtonElement} */ (el('button', 'hp-btn hp-btn-danger', '🔄 情绪回归角色基准'));
   btnSimResetMood.type = 'button';
   quickGrid.appendChild(btnSim3Days);
   quickGrid.appendChild(btnSimNight);
@@ -404,7 +547,7 @@ export function mountFloatingHud(controller) {
   quickCard.appendChild(timeSimRow);
   panelMixer.appendChild(quickCard);
 
-  // 12 维情绪滑块矩阵（带直接手输数字框、±1/±5 精确步进按钮、单参数独立锁定按钮）
+  // 12 维情绪属性调节矩阵
   /** @type {Record<string, { cardEl: HTMLElement, input: HTMLInputElement, numInput: HTMLInputElement, lockBtn: HTMLButtonElement, badgeEl: HTMLElement, stepBtns: Array<{ btn: HTMLButtonElement, delta: number }> }>} */
   const affectControls = {};
   for (const grp of AFFECT_GROUPS) {
@@ -422,7 +565,7 @@ export function mountFloatingHud(controller) {
       const badgeEl = el('span', 'hp-badge', '常态');
       const lockBtn = /** @type {HTMLButtonElement} */ (el('button', 'hp-lock-btn', '🔓'));
       lockBtn.type = 'button';
-      lockBtn.title = '点击锁定/解锁此参数（锁定后 AI 与时间不会自动改写此项）';
+      lockBtn.title = '单独锁定/解锁此参数';
 
       const numInput = /** @type {HTMLInputElement} */ (el('input', 'hp-num-input'));
       numInput.type = 'number';
@@ -431,7 +574,6 @@ export function mountFloatingHud(controller) {
       numInput.step = '0.5';
       numInput.value = String(spec.defaultVal);
       numInput.style.color = spec.color;
-      numInput.title = `直接输入精确点数 (${spec.min} ~ ${spec.max})`;
 
       right.appendChild(badgeEl);
       right.appendChild(lockBtn);
@@ -482,41 +624,23 @@ export function mountFloatingHud(controller) {
         ],
       };
     }
-
-    if (grp.keys.includes('inhibition')) {
-      const btnUnlockInhib = el('button', 'hp-btn hp-btn-full', '🔓 解除手动防线锁定（恢复随深夜/脆弱/怒气自动计算）');
-      btnUnlockInhib.type = 'button';
-      btnUnlockInhib.addEventListener('click', async () => {
-        if (selectedCharKey) {
-          await controller.toggleAffectKeyLock(selectedCharKey, 'inhibition', false);
-          await refreshHud();
-        } else {
-          mutateSelectedCharacter((draft) => {
-            draft.affect.inhibitionOverride = null;
-          }, false);
-        }
-      });
-      grpCard.appendChild(btnUnlockInhib);
-    }
-
     panelMixer.appendChild(grpCard);
   }
 
-  // ==================== 子视图 2：AI 自动调参时间轴 & 7 维性格基底 ====================
+  // 角色详情子 Tab 2：AI 脉搏时间轴 & 7 维性格基底
   const loreSyncCard = el('div', 'hp-card');
-  loreSyncCard.appendChild(el('div', 'hp-section-title', '📖 角色卡与世界书自动建档'));
-  loreSyncCard.appendChild(
-    el('div', 'hp-muted', '新角色首次对话时自动读取角色卡与绑定世界书完善 7 维性格、作息与雷区；也可手动点击重读。'),
+  loreSyncCard.appendChild(el('div', 'hp-section-title', '📖 角色卡与世界书设定同步'));
+  const btnBootstrapChar = /** @type {HTMLButtonElement} */ (
+    el('button', 'hp-btn hp-btn-primary hp-btn-full', '✨ 重新读取角色卡 / 世界书完善当前角色基底')
   );
-  const btnBootstrapChar = el('button', 'hp-btn hp-btn-primary hp-btn-full', '✨ 从角色卡 / 世界书自动完善当前角色');
   btnBootstrapChar.type = 'button';
   loreSyncCard.appendChild(btnBootstrapChar);
   panelLogs.appendChild(loreSyncCard);
 
   const logsCard = el('div', 'hp-card');
   const logsHead = el('div', 'hp-row-between');
-  logsHead.appendChild(el('span', 'hp-section-title', '📈 每轮 AI 自动调参脉搏日志'));
-  const btnManualTuneNow = el('button', 'hp-btn', '⚡ 立即按最近对话调参一次');
+  logsHead.appendChild(el('span', 'hp-section-title', '📈 角色情绪变动脉搏日志'));
+  const btnManualTuneNow = /** @type {HTMLButtonElement} */ (el('button', 'hp-btn', '⚡ 按最近对话调参一次'));
   btnManualTuneNow.type = 'button';
   btnManualTuneNow.style.minHeight = '28px';
   btnManualTuneNow.style.fontSize = '11px';
@@ -527,7 +651,7 @@ export function mountFloatingHud(controller) {
   panelLogs.appendChild(logsCard);
 
   const traitsCard = el('div', 'hp-card');
-  traitsCard.appendChild(el('div', 'hp-section-title', '🧬 7 维角色性格基底（支持滑块、±1 微调或直接输入数字）'));
+  traitsCard.appendChild(el('div', 'hp-section-title', '🧬 7 维角色性格基底（滑块 / ±1 / 手输数字）'));
   /** @type {Record<string, { input: HTMLInputElement, numInput: HTMLInputElement, stepBtns: Array<{ btn: HTMLButtonElement, delta: number }> }>} */
   const traitControls = {};
   for (const key of TRAIT_KEYS) {
@@ -580,14 +704,7 @@ export function mountFloatingHud(controller) {
     };
   }
 
-  const BASELINE_SPECS = [
-    { key: 'valence', label: '稳态基准·愉悦度 (-60~60)', min: -60, max: 60 },
-    { key: 'arousal', label: '稳态基准·唤醒度 (5~70)', min: 5, max: 70 },
-    { key: 'energy', label: '稳态基准·精力 (30~100)', min: 30, max: 100 },
-    { key: 'trust', label: '稳态基准·信任度 (10~95)', min: 10, max: 95 },
-    { key: 'vulnerability', label: '稳态基准·脆弱度 (5~65)', min: 5, max: 65 },
-  ];
-  traitsCard.appendChild(el('div', 'hp-section-title', '⚓ 5 维个人情绪回落基准线（手动设定平静时的默认状态）'));
+  traitsCard.appendChild(el('div', 'hp-section-title', '⚓ 5 维个人情绪回落基准线'));
   const baselineGrid = el('div', 'hp-btn-grid');
   /** @type {Record<string, HTMLInputElement>} */
   const baselineInputs = {};
@@ -631,10 +748,16 @@ export function mountFloatingHud(controller) {
   traitsCard.appendChild(sleepRow);
   panelLogs.appendChild(traitsCard);
 
-  // ==================== 子视图 3：单主力 API（支持 /models 自动索引）& 全局开关 ====================
-  const globalCard = el('div', 'hp-card');
-  globalCard.appendChild(el('div', 'hp-section-title', '⚙️ 全局运行与灵敏度控制'));
+  // ==================== 主视图 C：主力 API 与全局设置页 ====================
+  const settingsBackBar = el('div', 'hp-back-bar');
+  const btnBackFromSettings = /** @type {HTMLButtonElement} */ (el('button', 'hp-btn', '← 返回角色列表'));
+  btnBackFromSettings.type = 'button';
+  btnBackFromSettings.style.minHeight = '32px';
+  settingsBackBar.appendChild(btnBackFromSettings);
+  settingsBackBar.appendChild(el('span', 'hp-slider-name', '⚙️ 全局开关与主力 API'));
+  viewSettings.appendChild(settingsBackBar);
 
+  const globalCard = el('div', 'hp-card');
   const makeCheck = (text) => {
     const lbl = el('label', 'hp-switch');
     const chk = /** @type {HTMLInputElement} */ (el('input'));
@@ -644,9 +767,9 @@ export function mountFloatingHud(controller) {
     return { lbl, chk };
   };
   const swEnabled = makeCheck('启用 HumanPulse 情绪表演导演注入');
-  const swAutoTune = makeCheck('每轮对话后 AI 自动为在场角色调节参数');
-  const swAutoBoot = makeCheck('新角色出现时自动读取世界书初始化基底');
-  const swShowHud = makeCheck('在屏幕显示此悬浮胶囊（关闭后仍可在扩展栏重新开启）');
+  const swAutoTune = makeCheck('每轮对话后 AI 自动为在场已录入角色调节参数');
+  const swAutoBoot = makeCheck('新角色在对话出现时自动录入并读取世界书设定');
+  const swShowHud = makeCheck('在屏幕显示心脉悬浮胶囊按钮');
   globalCard.appendChild(swEnabled.lbl);
   globalCard.appendChild(swAutoTune.lbl);
   globalCard.appendChild(swAutoBoot.lbl);
@@ -664,19 +787,20 @@ export function mountFloatingHud(controller) {
   sensInput.step = '0.1';
   sensWrap.appendChild(sensHead);
   sensWrap.appendChild(sensInput);
-  sensWrap.appendChild(el('div', 'hp-muted', '0.6x 更沉稳克制 ｜ 1.0x 标准真实 ｜ 1.4x 戏剧起伏更明显（仍受防极端阻尼保护）'));
   globalCard.appendChild(sensWrap);
-  panelApi.appendChild(globalCard);
+  viewSettings.appendChild(globalCard);
 
   const apiCard = el('div', 'hp-card');
-  apiCard.appendChild(el('div', 'hp-section-title', '🔌 主力情绪推理 API（支持自动索引模型名）'));
+  apiCard.appendChild(el('div', 'hp-section-title', '🔌 主力情绪推理 API（支持 /models 自动索引模型名）'));
   const fldBaseUrl = makeInputField('Base URL（OpenAI 兼容，末尾含 /v1）', 'https://api.openai.com/v1');
   const fldApiKey = makeInputField('API Key', 'sk-...');
   fldApiKey.inp.type = 'password';
   apiCard.appendChild(fldBaseUrl.f);
   apiCard.appendChild(fldApiKey.f);
 
-  const btnFetchModels = el('button', 'hp-btn hp-btn-primary hp-btn-full', '🔍 自动索引可用模型列表 (/models)');
+  const btnFetchModels = /** @type {HTMLButtonElement} */ (
+    el('button', 'hp-btn hp-btn-primary hp-btn-full', '🔍 自动索引可用模型列表 (/models)')
+  );
   btnFetchModels.type = 'button';
   const apiProbeBox = el('div', 'hp-status-banner hp-hidden', '');
   apiCard.appendChild(btnFetchModels);
@@ -689,32 +813,29 @@ export function mountFloatingHud(controller) {
   modelSelWrap.appendChild(selIndexedModels);
   apiCard.appendChild(modelSelWrap);
 
-  const fldModelName = makeInputField('当前使用模型名称（可点选或手填）', '例如：gemini-2.5-flash / gpt-4o-mini / deepseek-chat');
+  const fldModelName = makeInputField('当前使用模型名称（可点选或手填）', '例如：gemini-2.5-flash / deepseek-chat');
   apiCard.appendChild(fldModelName.f);
 
   const apiBtnRow = el('div', 'hp-btn-grid');
-  const btnSaveApi = el('button', 'hp-btn hp-btn-primary', '💾 保存 API 配置');
+  const btnSaveApi = /** @type {HTMLButtonElement} */ (el('button', 'hp-btn hp-btn-primary', '💾 保存 API 配置'));
   btnSaveApi.type = 'button';
-  const btnTestApi = el('button', 'hp-btn', '⚡ 测试连通性');
+  const btnTestApi = /** @type {HTMLButtonElement} */ (el('button', 'hp-btn', '⚡ 测试连通性'));
   btnTestApi.type = 'button';
   apiBtnRow.appendChild(btnSaveApi);
   apiBtnRow.appendChild(btnTestApi);
   apiCard.appendChild(apiBtnRow);
-  panelApi.appendChild(apiCard);
+  viewSettings.appendChild(apiCard);
 
-  hudRoot.appendChild(drawer);
-  hudRoot.appendChild(fab);
-  host.appendChild(hudRoot);
-
-  // 左下角酒馆魔法棒菜单双保险入口
+  // 左下角酒馆魔法棒菜单双保险快捷入口
   const ensureWandEntry = () => {
     const menu = document.querySelector('#extensionsMenu');
     if (menu && !menu.querySelector('.hp-wand-entry')) {
       const item = el('div', 'list-group-item flex-container flexGap5 hp-wand-entry');
       item.style.cursor = 'pointer';
+      item.style.touchAction = 'manipulation';
       item.appendChild(el('span', '', '💓'));
-      item.appendChild(el('span', '', 'HumanPulse 心脉情绪调音台'));
-      item.addEventListener('click', () => {
+      item.appendChild(el('span', '', 'HumanPulse 心脉角色面板'));
+      bindMobileSafeTap(item, () => {
         if (typeof externalOpenAndResetFn === 'function') externalOpenAndResetFn();
       });
       menu.appendChild(item);
@@ -722,24 +843,36 @@ export function mountFloatingHud(controller) {
   };
   ensureWandEntry();
 
-  // ==================== 状态同步与实时 0ms 渲染逻辑 ====================
+  // ==================== 视图状态机与实时渲染 ====================
   let isOpen = false;
+  /** @type {'roster' | 'detail' | 'settings'} */
+  let currentView = 'roster';
   /** @type {string | null} */
   let selectedCharKey = null;
-  let draftCharState = createDefaultCharacterState({ characterName: '当前角色' });
+  /** @type {any} */
+  let draftCharState = null;
   /** @type {ReturnType<typeof setTimeout> | null} */
   let saveTimer = null;
 
-  const renderLiveDraft = (state, settings) => {
+  const setView = (nextView) => {
+    currentView = nextView;
+    viewRoster.classList.toggle('hp-hidden', nextView !== 'roster');
+    viewDetail.classList.toggle('hp-hidden', nextView !== 'detail');
+    viewSettings.classList.toggle('hp-hidden', nextView !== 'settings');
+    scrollWrap.scrollTop = 0;
+  };
+
+  const renderDetailDraft = (state, settings) => {
+    if (!state) return;
+    detailCharTitle.textContent = `💓 ${state.characterName}`;
     const effDate = controller.getEffectiveDate(settings);
     const inhib = computeInhibition(state, effDate);
-    if (state.affect.inhibitionOverride === null) {
+    if (!inhib.breakdown.isOverridden) {
       state.affect.inhibition = inhib.inhibition;
     }
     const preview = buildLivePreviewSummary(state, effDate);
     const dom = preview.dominant;
 
-    // 英雄区
     heroCard.classList.toggle('hp-hero-extreme', dom.isExtreme);
     heroEmotionName.textContent = `${dom.icon} ${state.characterName} · ${dom.label}`;
     heroEmotionScore.textContent = `${fmtScore(dom.value)} 点`;
@@ -748,11 +881,10 @@ export function mountFloatingHud(controller) {
 
     const stg = STAGE_NAMES[state.relationshipStage] || state.relationshipStage;
     heroStageBadge.textContent = `${stg} · 亲密 ${fmtScore(state.affect.intimacy)}`;
-    heroInhibText.textContent = `🔒 理智防线 ${fmtScore(inhib.inhibition)}${inhib.breakdown.isOverridden ? ' (手动锁定)' : ''}`;
+    heroInhibText.textContent = `🔒 理智防线 ${fmtScore(inhib.inhibition)}${inhib.breakdown.isOverridden ? ' (已锁定)' : ''}`;
     heroInhibDetail.textContent =
       `基线 ${fmtScore(inhib.breakdown.baseGuard)} ｜ ${inhib.isLateNight ? '🌙深夜' : '☀️白天'} -${fmtScore(inhib.breakdown.circadianDiscount)}（窗口 ${inhib.sleepWindow}） ｜ 疲惫 -${fmtScore(inhib.breakdown.fatigueDiscount)} ｜ 脆弱 -${fmtScore(inhib.breakdown.vulnerabilityDiscount)} ｜ 怒气破防 -${fmtScore(inhib.breakdown.angerBreakDiscount)}`;
 
-    // 0ms 实时导演指标与微表情预览
     mFrag.val.textContent = `${fmtScore(preview.metrics.speechFragmentation)}%`;
     mCling.val.textContent = `${fmtScore(preview.metrics.proactiveClinginess)}%`;
     mThorn.val.textContent = `${fmtScore(preview.metrics.thornyDefensiveness)}%`;
@@ -772,17 +904,16 @@ export function mountFloatingHud(controller) {
     }
     rawPromptBox.textContent = preview.promptPreview;
 
-    // 同步手动锁定控制栏与 12 维滑块右侧手输框、锁定徽章、档位徽章
     const locks = state.manualLocks || { characterLocked: false, lockedAffectKeys: [] };
     const lockedSet = new Set(Array.isArray(locks.lockedAffectKeys) ? locks.lockedAffectKeys : []);
     const isCharLocked = locks.characterLocked === true;
     chkCharManualLock.checked = isCharLocked;
     manualBar.classList.toggle('hp-manual-bar-locked', isCharLocked || lockedSet.size > 0);
     if (isCharLocked) {
-      manualModeBadge.textContent = '🔒 纯手动控场锁定中';
+      manualModeBadge.textContent = '🔒 纯手动控场中';
       manualModeBadge.className = 'hp-badge hp-badge-elevated';
     } else if (lockedSet.size > 0) {
-      manualModeBadge.textContent = `🖐️ 已单独锁 ${lockedSet.size} 项 + AI协同`;
+      manualModeBadge.textContent = `🖐️ 已锁 ${lockedSet.size} 项 + AI协同`;
       manualModeBadge.className = 'hp-badge hp-badge-elevated';
     } else {
       manualModeBadge.textContent = '🤖 AI自动 + 可随时手调';
@@ -811,15 +942,12 @@ export function mountFloatingHud(controller) {
       }
     }
 
-    // 同步模拟时钟状态
     const hh = String(effDate.getHours()).padStart(2, '0');
     const mm = String(effDate.getMinutes()).padStart(2, '0');
     chkSimTime.checked = settings.enableTimeOverride === true;
     simTimeText.textContent = settings.enableTimeOverride ? `模拟时钟 ${hh}:${mm}` : `真实时钟 ${hh}:${mm}`;
     selSimHour.value = String(effDate.getHours());
-  };
 
-  const syncFormInputs = (state, settings) => {
     for (const k of TRAIT_KEYS) {
       if (document.activeElement !== traitControls[k].input) {
         traitControls[k].input.value = String(Math.round(state.traits[k]));
@@ -840,17 +968,16 @@ export function mountFloatingHud(controller) {
     if (document.activeElement !== fldSleepStart.inp) fldSleepStart.inp.value = String(state.profile.sleepSchedule.lateNightStartHour);
     if (document.activeElement !== fldSleepEnd.inp) fldSleepEnd.inp.value = String(state.profile.sleepSchedule.lateNightEndHour);
 
-    // 渲染时间轴
     clear(timelineBox);
     const logs = Array.isArray(state.history) ? state.history.slice().reverse() : [];
     if (logs.length === 0) {
-      timelineBox.appendChild(el('div', 'hp-muted', '暂无调参记录（发送对话后 AI 将自动记录每轮情绪变化与原因）'));
+      timelineBox.appendChild(el('div', 'hp-muted', '暂无调参记录（发送对话或手动调参后自动记录）'));
     } else {
       for (const item of logs.slice(0, 15)) {
         const box = el('div', 'hp-log-item');
         const t = new Date(item.timestamp);
         const timeStr = `${String(t.getHours()).padStart(2, '0')}:${String(t.getMinutes()).padStart(2, '0')}:${String(t.getSeconds()).padStart(2, '0')}`;
-        const srcTag = item.source === 'ai' ? '🤖 AI自动' : item.source === 'local' ? '⚡ 本地估算' : item.source === 'time' ? '⏳ 时间演化' : '🖐️ 手动沙盒';
+        const srcTag = item.source === 'ai' ? '🤖 AI自动' : item.source === 'local' ? '⚡ 本地估算' : item.source === 'time' ? '⏳ 时间演化' : '🖐️ 手动调整';
         box.appendChild(el('div', 'hp-muted', `${timeStr} · ${srcTag}${item.reason ? ` — ${item.reason}` : ''}`));
         const chips = el('div', 'hp-delta-chips');
         const entries = Object.entries(item.appliedDeltas || {});
@@ -868,29 +995,28 @@ export function mountFloatingHud(controller) {
         timelineBox.appendChild(box);
       }
     }
+  };
 
-    // 全局设置与 API
+  const syncSettingsInputs = (settings) => {
     swEnabled.chk.checked = settings.enabled !== false;
     swAutoTune.chk.checked = settings.autoTuneOnMessage !== false;
     swAutoBoot.chk.checked = settings.autoBootstrapFromWorldInfo !== false;
     swShowHud.chk.checked = settings.showFloatingHud !== false;
     sensInput.value = String(settings.sensitivity);
     sensValEl.textContent = `${settings.sensitivity.toFixed(1)}x`;
-
     if (document.activeElement !== fldBaseUrl.inp) fldBaseUrl.inp.value = settings.api.baseUrl || '';
     if (document.activeElement !== fldApiKey.inp) fldApiKey.inp.value = settings.api.apiKey || '';
     if (document.activeElement !== fldModelName.inp) fldModelName.inp.value = settings.api.model || '';
   };
 
   function mutateSelectedCharacter(mutator, debounce = true) {
+    if (!selectedCharKey || !draftCharState) return;
     const snap = controller.getRuntimeSnapshot();
     const settings = normalizeSettings(snap.settings);
     mutator(draftCharState);
-    renderLiveDraft(draftCharState, settings);
+    renderDetailDraft(draftCharState, settings);
 
     const targetKey = selectedCharKey;
-    if (!targetKey) return;
-
     const commit = () => {
       controller.updateCharacterFromUI(targetKey, (draft) => {
         mutator(draft);
@@ -914,24 +1040,19 @@ export function mountFloatingHud(controller) {
     const settings = normalizeSettings(snap.settings);
 
     const visible = settings.showFloatingHud !== false;
-    hudRoot.classList.toggle('hp-hidden', !visible);
-    applyHudPos(posRight, posBottom, visible);
-    if (!visible) {
-      isOpen = false;
-      setDrawerOpen(false);
-      return;
-    }
+    applyFabPos(posRight, posBottom, visible);
 
-    // 刷新悬浮胶囊（始终展示当前活跃角色主导情绪与色环）
+    // 悬浮球文案：未录入角色时保持简洁「💓 心脉面板」，已录入当前对话角色时展示简要色环
     if (snap.activeState) {
       const dom = computeDominantEmotion(snap.activeState);
-      fabText.textContent = `${dom.icon} ${snap.activeState.characterName} · ${dom.label} ${fmtScore(dom.value)}`;
+      fabText.textContent = `${dom.icon} ${snap.activeState.characterName} · ${fmtScore(dom.value)}`;
       fabOrb.style.setProperty('background', dom.color, 'important');
       fabOrb.style.setProperty('box-shadow', `0 0 9px ${dom.color}`, 'important');
-      styleFab(dom.color, dom.isExtreme);
+      styleFabShell(dom.color, dom.isExtreme);
     } else {
-      fabText.textContent = '💓 心脉情绪面板';
-      styleFab('#a78bfa', false);
+      fabText.textContent = '💓 心脉面板';
+      fabOrb.style.setProperty('background', '#a78bfa', 'important');
+      styleFabShell('#a78bfa', false);
     }
 
     statusBanner.textContent = snap.statusMessage || '心脉引擎已就绪';
@@ -939,181 +1060,299 @@ export function mountFloatingHud(controller) {
 
     if (!isOpen) return;
 
-    // 渲染全部已建档角色横向切换胶囊
+    syncSettingsInputs(settings);
     const allChars = await controller.getAllCharacters();
-    clear(charStrip);
-    const activeKey = snap.activeCharacterKey || null;
-    if (!selectedCharKey || !allChars.some((c) => c.characterKey === selectedCharKey)) {
-      selectedCharKey = activeKey || (allChars[0] ? allChars[0].characterKey : null);
+    rosterCountTitle.textContent = `📋 已录入角色列表 (${allChars.length})`;
+
+    // 检测当前聊天窗口是否有尚未录入的角色，提供一键录入按钮（绝不未点先展示属性）
+    const detected = snap.detectedIdentity;
+    const isDetectedAlreadyEnrolled =
+      detected && allChars.some((c) => c.characterKey === detected.characterKey);
+    if (detected && !isDetectedAlreadyEnrolled) {
+      quickEnrollCurrentBox.classList.remove('hp-hidden');
+      quickEnrollCurrentBtn.textContent = `✨ 一键录入当前聊天角色「${detected.characterName}」（自动读取世界书）`;
+    } else {
+      quickEnrollCurrentBox.classList.add('hp-hidden');
     }
 
     if (allChars.length === 0) {
-      charStrip.appendChild(el('span', 'hp-muted', '暂无已建档角色（打开聊天或点右上「+扫描/新建角色」）'));
-    } else {
-      for (const c of allChars) {
-        const d = computeDominantEmotion(c);
-        const isCurrent = c.characterKey === activeKey;
-        const isSel = c.characterKey === selectedCharKey;
-        const chip = el(
-          'button',
-          `hp-char-chip${isSel ? ' hp-char-chip-active' : ''}`,
-          `${d.icon} ${c.characterName}${isCurrent ? ' [当前]' : ''} · ${fmtScore(d.value)}`,
-        );
-        chip.type = 'button';
-        chip.addEventListener('click', () => {
-          selectedCharKey = c.characterKey;
-          refreshHud();
-        });
-        charStrip.appendChild(chip);
+      emptyRosterBox.classList.remove('hp-hidden');
+      rosterListBox.classList.add('hp-hidden');
+      clear(rosterListBox);
+      if (currentView === 'detail') {
+        selectedCharKey = null;
+        draftCharState = null;
+        setView('roster');
       }
+      return;
     }
 
-    const found = allChars.find((c) => c.characterKey === selectedCharKey);
-    draftCharState = found
-      ? normalizeCharacterState(found)
-      : snap.activeState
-        ? normalizeCharacterState(snap.activeState)
-        : createDefaultCharacterState({ characterName: '预览沙盒' });
+    // 已有录入角色：渲染角色名录卡片，点击卡片才进入属性详情视图
+    emptyRosterBox.classList.add('hp-hidden');
+    rosterListBox.classList.remove('hp-hidden');
+    clear(rosterListBox);
 
-    renderLiveDraft(draftCharState, settings);
-    syncFormInputs(draftCharState, settings);
+    for (const c of allChars) {
+      const dom = computeDominantEmotion(c);
+      const isCurrentChat =
+        (snap.activeCharacterKey && c.characterKey === snap.activeCharacterKey) ||
+        (detected && c.characterKey === detected.characterKey);
+      const stg = STAGE_NAMES[c.relationshipStage] || c.relationshipStage;
+      const lockedTag = c.manualLocks?.characterLocked
+        ? ' · 🔒纯手动'
+        : c.manualLocks?.lockedAffectKeys?.length > 0
+          ? ` · 🔒锁${c.manualLocks.lockedAffectKeys.length}项`
+          : '';
+
+      const card = el('div', 'hp-roster-card');
+      const main = el('div', 'hp-roster-card-main');
+      const titleRow = el('div', 'hp-roster-name', `${dom.icon} ${c.characterName}`);
+      if (isCurrentChat) {
+        titleRow.appendChild(el('span', 'hp-badge hp-badge-ok', '当前对话'));
+      }
+      main.appendChild(titleRow);
+      main.appendChild(
+        el('div', 'hp-muted', `${stg} · 主导 ${dom.label} ${fmtScore(dom.value)} 点${lockedTag}`),
+      );
+
+      const enterTag = el('span', 'hp-roster-enter-tag', '点进查看属性 →');
+      card.appendChild(main);
+      card.appendChild(enterTag);
+
+      bindMobileSafeTap(card, () => {
+        selectedCharKey = c.characterKey;
+        draftCharState = normalizeCharacterState(c);
+        setView('detail');
+        renderDetailDraft(draftCharState, settings);
+      });
+      rosterListBox.appendChild(card);
+    }
+
+    // 若当前已在某个角色详情页内，同步刷新该角色的数据；若该角色已被删除则退回角色列表
+    if (currentView === 'detail') {
+      const found = allChars.find((c) => c.characterKey === selectedCharKey);
+      if (!found) {
+        selectedCharKey = null;
+        draftCharState = null;
+        setView('roster');
+      } else {
+        draftCharState = normalizeCharacterState(found);
+        renderDetailDraft(draftCharState, settings);
+      }
+    }
   };
 
-  // ==================== 交互事件绑定 ====================
-  // 触摸/鼠标自由拖拽悬浮球
-  let startX = 0;
-  let startY = 0;
-  let origRight = 12;
-  let origBottom = 104;
-  let dragged = false;
-
-  fab.addEventListener('pointerdown', (e) => {
-    dragged = false;
-    startX = e.clientX;
-    startY = e.clientY;
-    const rect = hudRoot.getBoundingClientRect();
-    origRight = Math.max(6, window.innerWidth - rect.right);
-    origBottom = Math.max(64, window.innerHeight - rect.bottom);
+  // ==================== 拖拽手柄（仅绑定在左侧 ⠿ 手柄，绝不干扰右侧按钮点击！） ====================
+  const startGripDrag = (startClientX, startClientY, moveEvent, endEvent, getCoords) => {
+    const rect = fabHost.getBoundingClientRect();
+    const origRight = Math.max(6, window.innerWidth - rect.right);
+    const origBottom = Math.max(64, window.innerHeight - rect.bottom);
+    let moved = false;
 
     const onMove = (ev) => {
-      const dx = ev.clientX - startX;
-      const dy = ev.clientY - startY;
-      if (Math.abs(dx) > 6 || Math.abs(dy) > 6) dragged = true;
-      if (!dragged) return;
-      posRight = Math.round(clamp(origRight - dx, 6, Math.max(6, window.innerWidth - 110), 12));
-      posBottom = Math.round(clamp(origBottom - dy, 64, Math.max(64, window.innerHeight - 75), 104));
-      applyHudPos(posRight, posBottom, true);
+      const pt = getCoords(ev);
+      if (!pt) return;
+      const dx = pt.x - startClientX;
+      const dy = pt.y - startClientY;
+      if (Math.hypot(dx, dy) > 14) moved = true;
+      if (!moved) return;
+      if (ev.cancelable) ev.preventDefault();
+      posRight = Math.round(clamp(origRight - dx, 6, Math.max(6, window.innerWidth - 130), 12));
+      posBottom = Math.round(clamp(origBottom - dy, 60, Math.max(60, window.innerHeight - 75), 104));
+      applyFabPos(posRight, posBottom, true);
     };
-    const onUp = () => {
-      window.removeEventListener('pointermove', onMove);
-      window.removeEventListener('pointerup', onUp);
-      if (dragged) {
+
+    const onEnd = () => {
+      window.removeEventListener(moveEvent, onMove);
+      window.removeEventListener(endEvent, onEnd);
+      if (moved) {
         try {
-          localStorage.setItem('hp_hud_pos_v1', JSON.stringify({ right: posRight, bottom: posBottom }));
+          localStorage.setItem('hp_hud_pos_v2', JSON.stringify({ right: posRight, bottom: posBottom }));
         } catch {
           // ignore
         }
+      } else {
+        // 轻触手柄未拖动时，同样贴心打开弹窗
+        toggleModalOpen();
       }
     };
-    window.addEventListener('pointermove', onMove);
-    window.addEventListener('pointerup', onUp);
+
+    window.addEventListener(moveEvent, onMove, { passive: false });
+    window.addEventListener(endEvent, onEnd);
+  };
+
+  fabGrip.addEventListener(
+    'touchstart',
+    (e) => {
+      const t = e.touches?.[0];
+      if (!t) return;
+      e.stopPropagation();
+      startGripDrag(t.clientX, t.clientY, 'touchmove', 'touchend', (ev) => {
+        const touch = /** @type {TouchEvent} */ (ev).touches?.[0];
+        return touch ? { x: touch.clientX, y: touch.clientY } : null;
+      });
+    },
+    { passive: true },
+  );
+
+  fabGrip.addEventListener('mousedown', (e) => {
+    e.preventDefault();
+    e.stopPropagation();
+    startGripDrag(e.clientX, e.clientY, 'mousemove', 'mouseup', (ev) => ({
+      x: /** @type {MouseEvent} */ (ev).clientX,
+      y: /** @type {MouseEvent} */ (ev).clientY,
+    }));
   });
+
+  // ==================== 打开/关闭弹窗主控（默认打开到角色列表主页！） ====================
+  const openModalToRoster = async () => {
+    isOpen = true;
+    if (!selectedCharKey) {
+      setView('roster');
+    }
+    setModalOpen(true);
+    await controller.syncActiveCharacter({ enrollIfMissing: false });
+    await refreshHud();
+  };
+
+  const toggleModalOpen = async () => {
+    if (isOpen) {
+      isOpen = false;
+      setModalOpen(false);
+      return;
+    }
+    // 每次重新点开悬浮球，回到清晰的角色列表主页（点进角色才看属性）
+    selectedCharKey = null;
+    draftCharState = null;
+    setView('roster');
+    await openModalToRoster();
+  };
 
   externalOpenAndResetFn = async () => {
     posRight = 12;
     posBottom = 104;
     try {
-      localStorage.removeItem('hp_hud_pos_v1');
+      localStorage.removeItem('hp_hud_pos_v2');
     } catch {
       // ignore
     }
-    applyHudPos(posRight, posBottom, true);
-    isOpen = true;
-    setDrawerOpen(true);
-    await controller.syncActiveCharacter();
-    selectedCharKey = controller.getRuntimeSnapshot().activeCharacterKey || selectedCharKey;
-    await refreshHud();
+    applyFabPos(posRight, posBottom, true);
+    selectedCharKey = null;
+    draftCharState = null;
+    setView('roster');
+    await openModalToRoster();
   };
 
-  fab.addEventListener('click', async () => {
-    if (dragged) {
-      dragged = false;
-      return;
-    }
-    isOpen = !isOpen;
-    setDrawerOpen(isOpen);
-    if (isOpen) {
-      await controller.syncActiveCharacter();
-      selectedCharKey = controller.getRuntimeSnapshot().activeCharacterKey || selectedCharKey;
-      await refreshHud();
-    }
-  });
-
-  btnClose.addEventListener('click', () => {
+  bindMobileSafeTap(fabOpenBtn, () => toggleModalOpen());
+  bindMobileSafeTap(btnClose, () => {
     isOpen = false;
-    setDrawerOpen(false);
+    setModalOpen(false);
   });
 
-  btnRefresh.addEventListener('click', async () => {
-    await controller.syncActiveCharacter();
-    selectedCharKey = controller.getRuntimeSnapshot().activeCharacterKey || selectedCharKey;
-    await refreshHud();
+  bindMobileSafeTap(btnBackToRoster, () => {
+    selectedCharKey = null;
+    draftCharState = null;
+    setView('roster');
+    refreshHud();
   });
 
-  // 扫描/新建在场角色
-  btnAddChar.addEventListener('click', () => {
-    const hidden = addCharBox.classList.toggle('hp-hidden');
+  bindMobileSafeTap(btnGoSettings, () => {
+    setView(currentView === 'settings' ? 'roster' : 'settings');
+    refreshHud();
+  });
+
+  bindMobileSafeTap(btnBackFromSettings, () => {
+    setView('roster');
+    refreshHud();
+  });
+
+  // ==================== 角色录入与删除事件 ====================
+  bindMobileSafeTap(btnToggleEnrollForm, () => {
+    const hidden = enrollBox.classList.toggle('hp-hidden');
     if (!hidden) {
-      clear(addCharSelect);
-      addCharSelect.appendChild(el('option', '', '-- 可选：从酒馆角色卡列表导入 --'));
+      clear(enrollSelect);
+      enrollSelect.appendChild(el('option', '', '-- 可选：从酒馆角色卡列表选择 --'));
       for (const c of controller.getKnownSTCharacters()) {
         const opt = document.createElement('option');
         opt.value = c.characterKey;
         opt.dataset.name = c.characterName;
         opt.textContent = `${c.characterName} (${c.characterId})`;
-        addCharSelect.appendChild(opt);
+        enrollSelect.appendChild(opt);
       }
-      addCharInput.focus();
     }
   });
-  addCharSelect.addEventListener('change', () => {
-    const opt = addCharSelect.selectedOptions?.[0];
+
+  enrollSelect.addEventListener('change', () => {
+    const opt = enrollSelect.selectedOptions?.[0];
     if (opt && opt.dataset.name) {
-      addCharInput.value = opt.dataset.name;
+      enrollInput.value = opt.dataset.name;
     }
   });
-  btnCancelAddChar.addEventListener('click', () => addCharBox.classList.add('hp-hidden'));
-  btnConfirmAddChar.addEventListener('click', async () => {
-    const typedName = addCharInput.value.trim();
-    const chosenKey = addCharSelect.value || typedName;
+
+  bindMobileSafeTap(btnCancelEnroll, () => enrollBox.classList.add('hp-hidden'));
+
+  bindMobileSafeTap(btnConfirmEnroll, async () => {
+    const typedName = enrollInput.value.trim();
+    const chosenKey = enrollSelect.value || typedName;
     if (!typedName && !chosenKey) return;
-    const created = await controller.ensureCharacterProfile(chosenKey, typedName || chosenKey);
-    addCharInput.value = '';
-    addCharBox.classList.add('hp-hidden');
-    selectedCharKey = created.characterKey;
+    btnConfirmEnroll.disabled = true;
+    statusBanner.textContent = '正在录入新角色档案…';
+    try {
+      await controller.ensureCharacterProfile(chosenKey, typedName || chosenKey, {
+        readWorldInfo: Boolean(chkEnrollReadLore.checked),
+      });
+      enrollInput.value = '';
+      enrollBox.classList.add('hp-hidden');
+      // 录入完成后停留在角色名录并高亮展示新卡片，用户点进角色卡片后查看属性
+      setView('roster');
+      await refreshHud();
+    } finally {
+      btnConfirmEnroll.disabled = false;
+    }
+  });
+
+  bindMobileSafeTap(quickEnrollCurrentBtn, async () => {
+    quickEnrollCurrentBtn.disabled = true;
+    statusBanner.textContent = '正在录入当前角色并读取世界书设定…';
+    try {
+      await controller.enrollCurrentCharacter({ readWorldInfo: true });
+      setView('roster');
+      await refreshHud();
+    } finally {
+      quickEnrollCurrentBtn.disabled = false;
+    }
+  });
+
+  bindMobileSafeTap(btnDeleteChar, async () => {
+    if (!selectedCharKey) return;
+    await controller.deleteCharacterProfile(selectedCharKey);
+    selectedCharKey = null;
+    draftCharState = null;
+    setView('roster');
     await refreshHud();
   });
 
-  // 手动控场锁定栏事件
+  // ==================== 角色详情内手动调参与锁定事件 ====================
   chkCharManualLock.addEventListener('change', async () => {
     if (!selectedCharKey) return;
     await controller.toggleCharacterManualMode(selectedCharKey, Boolean(chkCharManualLock.checked));
     await refreshHud();
   });
 
-  btnApplyManualNow.addEventListener('click', async () => {
-    await controller.applyManualInjectionNow(selectedCharKey || undefined);
+  bindMobileSafeTap(btnApplyManualNow, async () => {
+    if (!selectedCharKey) return;
+    await controller.applyManualInjectionNow(selectedCharKey);
     await refreshHud();
   });
 
-  btnUnlockAllLocks.addEventListener('click', async () => {
+  bindMobileSafeTap(btnUnlockAllLocks, async () => {
     if (!selectedCharKey) return;
     await controller.unlockAllAffectKeys(selectedCharKey);
     await refreshHud();
   });
 
-  // 12 维情绪手动调节（滑块拖动 + 直接手输数字 + ±1/±5 精确步进 + 单参数独立🔒锁定）
   const applyManualAffectVal = (key, rawVal, debounceSave = true) => {
+    if (!draftCharState) return;
     const spec = AFFECT_SPECS[key];
     const clamped = round1(clamp(rawVal, spec.min, spec.max, draftCharState.affect[key]));
     mutateSelectedCharacter((draft) => {
@@ -1141,7 +1380,8 @@ export function mountFloatingHud(controller) {
       }
     });
     for (const { btn, delta } of ctrl.stepBtns) {
-      btn.addEventListener('click', () => {
+      bindMobileSafeTap(btn, () => {
+        if (!draftCharState) return;
         const cur =
           key === 'inhibition' && draftCharState.affect.inhibitionOverride !== null
             ? draftCharState.affect.inhibitionOverride
@@ -1149,8 +1389,8 @@ export function mountFloatingHud(controller) {
         applyManualAffectVal(key, cur + delta, true);
       });
     }
-    ctrl.lockBtn.addEventListener('click', async () => {
-      if (!selectedCharKey) return;
+    bindMobileSafeTap(ctrl.lockBtn, async () => {
+      if (!selectedCharKey || !draftCharState) return;
       const locks = draftCharState.manualLocks || { characterLocked: false, lockedAffectKeys: [] };
       const curLocked =
         locks.lockedAffectKeys.includes(key) ||
@@ -1160,13 +1400,12 @@ export function mountFloatingHud(controller) {
     });
   }
 
-  // 快捷情境模拟
-  btnSim3Days.addEventListener('click', async () => {
+  bindMobileSafeTap(btnSim3Days, async () => {
     if (!selectedCharKey) return;
     await controller.simulateSeparationHours(selectedCharKey, 72);
     await refreshHud();
   });
-  btnSimNight.addEventListener('click', async () => {
+  bindMobileSafeTap(btnSimNight, async () => {
     const next = normalizeSettings(controller.getRuntimeSnapshot().settings);
     next.enableTimeOverride = true;
     const d = new Date();
@@ -1175,7 +1414,7 @@ export function mountFloatingHud(controller) {
     await controller.updateSettings(next);
     await refreshHud();
   });
-  btnSimComfort.addEventListener('click', async () => {
+  bindMobileSafeTap(btnSimComfort, async () => {
     if (!selectedCharKey) return;
     await controller.applyManualScenario(
       selectedCharKey,
@@ -1185,7 +1424,7 @@ export function mountFloatingHud(controller) {
     );
     await refreshHud();
   });
-  btnSimResetMood.addEventListener('click', async () => {
+  bindMobileSafeTap(btnSimResetMood, async () => {
     if (!selectedCharKey) return;
     await controller.resetCharacterToBaseline(selectedCharKey);
     await refreshHud();
@@ -1212,8 +1451,8 @@ export function mountFloatingHud(controller) {
     await refreshHud();
   });
 
-  // 7 维性格与 5 维情绪基准线手动调节
   const applyManualTraitVal = (k, rawVal, debounceSave = true) => {
+    if (!draftCharState) return;
     const clamped = round1(clamp(rawVal, 0, 100, draftCharState.traits[k]));
     traitControls[k].input.value = String(Math.round(clamped));
     if (document.activeElement !== traitControls[k].numInput) {
@@ -1226,14 +1465,11 @@ export function mountFloatingHud(controller) {
 
   for (const k of TRAIT_KEYS) {
     const tc = traitControls[k];
-    tc.input.addEventListener('input', () => {
-      applyManualTraitVal(k, Number(tc.input.value), true);
-    });
-    tc.numInput.addEventListener('change', () => {
-      applyManualTraitVal(k, Number(tc.numInput.value), false);
-    });
+    tc.input.addEventListener('input', () => applyManualTraitVal(k, Number(tc.input.value), true));
+    tc.numInput.addEventListener('change', () => applyManualTraitVal(k, Number(tc.numInput.value), false));
     for (const { btn, delta } of tc.stepBtns) {
-      btn.addEventListener('click', () => {
+      bindMobileSafeTap(btn, () => {
+        if (!draftCharState) return;
         applyManualTraitVal(k, draftCharState.traits[k] + delta, true);
       });
     }
@@ -1242,6 +1478,7 @@ export function mountFloatingHud(controller) {
   for (const b of BASELINE_SPECS) {
     const bInp = baselineInputs[b.key];
     bInp.addEventListener('change', () => {
+      if (!draftCharState) return;
       const v = round1(clamp(Number(bInp.value), b.min, b.max, draftCharState.profile.baselines[b.key]));
       bInp.value = fmtScore(v);
       mutateSelectedCharacter((draft) => {
@@ -1249,6 +1486,7 @@ export function mountFloatingHud(controller) {
       }, false);
     });
   }
+
   const splitList = (s) => s.split(/[,，、;；]+/).map((x) => x.trim()).filter(Boolean);
   fldSpeech.inp.addEventListener('change', () => {
     mutateSelectedCharacter((d) => { d.profile.speechStyle = fldSpeech.inp.value.trim(); }, false);
@@ -1269,7 +1507,8 @@ export function mountFloatingHud(controller) {
   fldSleepStart.inp.addEventListener('change', saveSleep);
   fldSleepEnd.inp.addEventListener('change', saveSleep);
 
-  btnBootstrapChar.addEventListener('click', async () => {
+  bindMobileSafeTap(btnBootstrapChar, async () => {
+    if (!selectedCharKey) return;
     btnBootstrapChar.disabled = true;
     statusBanner.textContent = '正在读取角色卡与世界书设定…';
     try {
@@ -1281,9 +1520,9 @@ export function mountFloatingHud(controller) {
     }
   });
 
-  btnManualTuneNow.addEventListener('click', async () => {
+  bindMobileSafeTap(btnManualTuneNow, async () => {
     btnManualTuneNow.disabled = true;
-    statusBanner.textContent = '正在调用调参引擎分析最新一轮对话…';
+    statusBanner.textContent = '正在分析最新一轮对话…';
     try {
       await controller.runAutoTuneForRecentChat();
       await refreshHud();
@@ -1292,7 +1531,7 @@ export function mountFloatingHud(controller) {
     }
   });
 
-  // 全局与主力 API 事件
+  // ==================== 全局开关与主力 API 事件 ====================
   const saveGlobalAndApi = async () => {
     const next = normalizeSettings(controller.getRuntimeSnapshot().settings);
     next.enabled = Boolean(swEnabled.chk.checked);
@@ -1314,13 +1553,13 @@ export function mountFloatingHud(controller) {
   });
   sensInput.addEventListener('change', () => saveGlobalAndApi());
 
-  btnSaveApi.addEventListener('click', async () => {
+  bindMobileSafeTap(btnSaveApi, async () => {
     await saveGlobalAndApi();
     apiProbeBox.className = 'hp-status-banner hp-status-ok';
     apiProbeBox.textContent = '主力 API 配置已保存生效';
   });
 
-  btnFetchModels.addEventListener('click', async () => {
+  bindMobileSafeTap(btnFetchModels, async () => {
     await saveGlobalAndApi();
     btnFetchModels.disabled = true;
     apiProbeBox.className = 'hp-status-banner';
@@ -1353,7 +1592,7 @@ export function mountFloatingHud(controller) {
     await saveGlobalAndApi();
   });
 
-  btnTestApi.addEventListener('click', async () => {
+  bindMobileSafeTap(btnTestApi, async () => {
     await saveGlobalAndApi();
     btnTestApi.disabled = true;
     apiProbeBox.className = 'hp-status-banner';
@@ -1367,13 +1606,7 @@ export function mountFloatingHud(controller) {
     }
   });
 
-  // 角色切换自动跟随
-  let prevActiveKey = controller.getRuntimeSnapshot().activeCharacterKey || null;
-  controller.subscribe((snap) => {
-    if (snap.activeCharacterKey && snap.activeCharacterKey !== prevActiveKey) {
-      prevActiveKey = snap.activeCharacterKey;
-      selectedCharKey = snap.activeCharacterKey;
-    }
+  controller.subscribe(() => {
     refreshHud();
   });
 
