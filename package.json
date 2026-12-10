@@ -1,0 +1,13 @@
+{
+  "name": "humanpulse-st-extension",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "HumanPulse 心脉 — 类人12维动态情绪力学、思念演化与具身表达导演引擎（SillyTavern 纯前端零构建扩展）",
+  "scripts": {
+    "test": "vitest run"
+  },
+  "devDependencies": {
+    "vitest": "^3.2.4"
+  }
+}

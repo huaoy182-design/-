@@ -1,0 +1,11 @@
+{
+  "display_name": "HumanPulse 心脉 · 类人动态情绪与表达引擎",
+  "loading_order": 12,
+  "requires": [],
+  "optional": [],
+  "js": "boot.js",
+  "css": "style.css",
+  "author": "HumanPulse Team",
+  "version": "1.0.0",
+  "generate_interceptor": "humanPulseIntercept"
+}
