@@ -299,6 +299,7 @@ describe('PsycheAtlas 心象图谱端到端闭环与静态架构守卫验收', (
 
       expect(raw, `${rel} 严禁占位符`).not.toMatch(/\/\/\s*(TODO|FIXME|simplified|implement later)/i);
       expect(clean, `${rel} 严禁构建语法或 script.js 耦合`).not.toMatch(/\?raw|\brequire\s*\(|script\.js/);
+      expect(clean, `${rel} 严禁正则后行断言（兼容旧版 Safari/WebView）`).not.toMatch(/\(\?<[=!]/);
 
       if (rel.startsWith('core/')) {
         expect(raw, `${rel} 严禁宿主引用`).not.toMatch(

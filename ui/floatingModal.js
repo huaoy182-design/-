@@ -76,10 +76,11 @@ function bindMobileSafeTap(target, handler) {
   target.addEventListener(
     'touchend',
     (e) => {
+      if (e.cancelable) e.preventDefault();
       e.stopPropagation();
       invoke(e);
     },
-    { passive: true },
+    { passive: false },
   );
   target.addEventListener('click', (e) => {
     e.stopPropagation();
@@ -88,8 +89,14 @@ function bindMobileSafeTap(target, handler) {
 }
 
 export async function forceOpenAndResetModal() {
-  if (typeof externalOpenPhoneFn === 'function') {
-    await externalOpenPhoneFn();
+  const fn =
+    typeof externalOpenPhoneFn === 'function'
+      ? externalOpenPhoneFn
+      : typeof globalThis !== 'undefined' && typeof globalThis.__PSYCHE_ATLAS_OPEN_PHONE__ === 'function'
+        ? globalThis.__PSYCHE_ATLAS_OPEN_PHONE__
+        : null;
+  if (fn) {
+    await fn();
   }
 }
 
@@ -187,7 +194,14 @@ function createPrecisionSlider({
 
 export function mountFloatingModal(controller) {
   if (typeof document === 'undefined' || !document.body || !controller) return false;
-  if (document.getElementById('pa-fab-host')) return true;
+  const existingFab = document.getElementById('pa-fab-host');
+  const existingModal = document.getElementById('pa-modal-backdrop');
+  const hasActiveOpener =
+    typeof externalOpenPhoneFn === 'function' ||
+    (typeof globalThis !== 'undefined' && typeof globalThis.__PSYCHE_ATLAS_OPEN_PHONE__ === 'function');
+  if (existingFab && existingModal && hasActiveOpener) return true;
+  if (existingFab) existingFab.remove();
+  if (existingModal) existingModal.remove();
 
   // ==================== 1. 可选悬浮胶囊（默认关闭，仅用户手动开启时显示） ====================
   const fabHost = el('div', 'pa-hud-root');
@@ -261,14 +275,17 @@ export function mountFloatingModal(controller) {
 
   const phoneFrame = el('div', 'pa-phone-frame');
   phoneFrame.style.cssText =
-    'width:min(392px,calc(100vw - 22px)) !important;height:min(82vh,690px) !important;' +
+    'width:min(392px,calc(100vw - 22px)) !important;height:min(82vh,690px) !important;max-height:calc(100vh - 24px) !important;' +
     'display:flex !important;flex-direction:column !important;overflow:hidden !important;' +
     'border-radius:30px !important;border:1.5px solid rgba(255,255,255,0.16) !important;' +
     'background:linear-gradient(175deg,rgba(15,23,42,0.97),rgba(17,24,39,0.98)) !important;' +
     'color:#f1f5f9 !important;box-shadow:0 26px 64px rgba(0,0,0,0.82),inset 0 1px 0 rgba(255,255,255,0.1) !important;' +
     'box-sizing:border-box !important;pointer-events:auto !important;';
 
+  let modalOpenedAt = 0;
+
   const setModalOpen = (open) => {
+    if (open) modalOpenedAt = Date.now();
     modalBackdrop.classList.toggle('pa-hidden', !open);
     if (open && document.body && document.body.lastElementChild !== modalBackdrop) {
       document.body.appendChild(modalBackdrop);
@@ -276,7 +293,7 @@ export function mountFloatingModal(controller) {
     let topPx = 0;
     let leftPx = 0;
     let vpW = '100vw';
-    let vpH = '100dvh';
+    let heightRules = 'height:100vh !important;height:100dvh !important;';
     if (open && typeof window !== 'undefined' && document.body) {
       try {
         const cs = window.getComputedStyle(document.body);
@@ -289,7 +306,7 @@ export function mountFloatingModal(controller) {
           topPx = Math.round(-br.top);
           leftPx = Math.round(-br.left);
           vpW = `${window.innerWidth}px`;
-          vpH = `${window.innerHeight}px`;
+          heightRules = `height:${window.innerHeight}px !important;`;
         }
       } catch {
         // ignore
@@ -297,7 +314,7 @@ export function mountFloatingModal(controller) {
     }
     modalBackdrop.style.cssText =
       `position:fixed !important;top:${topPx}px !important;left:${leftPx}px !important;` +
-      `width:${vpW} !important;height:${vpH} !important;` +
+      `width:${vpW} !important;${heightRules}` +
       'z-index:2147483646 !important;background:rgba(2,6,23,0.68) !important;' +
       'backdrop-filter:blur(6px) !important;padding:10px !important;box-sizing:border-box !important;' +
       'align-items:center !important;justify-content:center !important;' +
@@ -309,6 +326,8 @@ export function mountFloatingModal(controller) {
   document.body.appendChild(modalBackdrop);
 
   modalBackdrop.addEventListener('click', (e) => {
+    // 450ms 保护期：彻底免疫手机端 touchend 打开遮罩后 20ms 合成 click 穿透误关弹窗！
+    if (Date.now() - modalOpenedAt < 450) return;
     if (e.target === modalBackdrop) {
       isOpen = false;
       setModalOpen(false);
@@ -1554,6 +1573,9 @@ export function mountFloatingModal(controller) {
   };
 
   externalOpenPhoneFn = openToHome;
+  if (typeof globalThis !== 'undefined') {
+    globalThis.__PSYCHE_ATLAS_OPEN_PHONE__ = openToHome;
+  }
 
   bindMobileSafeTap(fabOpenBtn, () => {
     if (isOpen) {

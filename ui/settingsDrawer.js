@@ -26,10 +26,11 @@ function bindMobileSafeTap(target, handler) {
   target.addEventListener(
     'touchend',
     (e) => {
+      if (e.cancelable) e.preventDefault();
       e.stopPropagation();
       invoke(e);
     },
-    { passive: true },
+    { passive: false },
   );
   target.addEventListener('click', (e) => {
     e.stopPropagation();
@@ -50,7 +51,7 @@ export function mountSettingsDrawer(controller) {
 
   const drawer = el('div', 'pa-ext-drawer');
   const header = el('div', 'pa-ext-header');
-  header.appendChild(el('b', '', '📱 PsycheAtlas 心象小手机 · v1.1.0'));
+  header.appendChild(el('b', '', '📱 PsycheAtlas 心象小手机 · v1.1.1'));
   const chevron = el('span', 'pa-mono', '▾');
   header.appendChild(chevron);
 
@@ -103,8 +104,12 @@ export function mountSettingsDrawer(controller) {
   swHud.chk.addEventListener('change', () => persist());
 
   bindMobileSafeTap(btnOpenPhone, async () => {
-    mountFloatingModal(controller);
-    await forceOpenAndResetModal();
+    if (typeof controller.openPhone === 'function') {
+      await controller.openPhone();
+    } else {
+      mountFloatingModal(controller);
+      await forceOpenAndResetModal();
+    }
   });
 
   const sync = (snap) => {

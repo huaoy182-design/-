@@ -37,6 +37,15 @@ export function createAtlasStorage() {
     if (idbDisabled || typeof indexedDB === 'undefined' || !indexedDB) return null;
     if (!dbPromise) {
       dbPromise = new Promise((resolve) => {
+        let settled = false;
+        const finish = (val, disable = false) => {
+          if (settled) return;
+          settled = true;
+          if (timer !== null) clearTimeout(timer);
+          if (disable) idbDisabled = true;
+          resolve(val);
+        };
+        const timer = setTimeout(() => finish(null, true), 2000);
         try {
           const req = indexedDB.open(DB_NAME, DB_VERSION);
           req.onupgradeneeded = () => {
@@ -48,18 +57,11 @@ export function createAtlasStorage() {
               db.createObjectStore(STORE_SETTINGS, { keyPath: 'id' });
             }
           };
-          req.onsuccess = () => resolve(req.result);
-          req.onerror = () => {
-            idbDisabled = true;
-            resolve(null);
-          };
-          req.onblocked = () => {
-            idbDisabled = true;
-            resolve(null);
-          };
+          req.onsuccess = () => finish(req.result, false);
+          req.onerror = () => finish(null, true);
+          req.onblocked = () => finish(null, true);
         } catch {
-          idbDisabled = true;
-          resolve(null);
+          finish(null, true);
         }
       });
     }
@@ -68,6 +70,15 @@ export function createAtlasStorage() {
 
   function runTx(db, storeName, mode, op) {
     return new Promise((resolve, reject) => {
+      let settled = false;
+      const done = (ok, val) => {
+        if (settled) return;
+        settled = true;
+        if (timer !== null) clearTimeout(timer);
+        if (ok) resolve(val);
+        else reject(val);
+      };
+      const timer = setTimeout(() => done(false, new Error('IndexedDB tx timeout')), 2500);
       try {
         const tx = db.transaction(storeName, mode);
         const store = tx.objectStore(storeName);
@@ -77,13 +88,13 @@ export function createAtlasStorage() {
           req.onsuccess = () => {
             result = req.result;
           };
-          req.onerror = () => reject(req.error || new Error('IndexedDB request failed'));
+          req.onerror = () => done(false, req.error || new Error('IndexedDB request failed'));
         }
-        tx.oncomplete = () => resolve(result);
-        tx.onerror = () => reject(tx.error || new Error('IndexedDB tx failed'));
-        tx.onabort = () => reject(tx.error || new Error('IndexedDB tx aborted'));
+        tx.oncomplete = () => done(true, result);
+        tx.onerror = () => done(false, tx.error || new Error('IndexedDB tx failed'));
+        tx.onabort = () => done(false, tx.error || new Error('IndexedDB tx aborted'));
       } catch (err) {
-        reject(err);
+        done(false, err);
       }
     });
   }

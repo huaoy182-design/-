@@ -111,7 +111,7 @@ export function extractLocalFiveLayerBootstrap(characterName, rawLoreText) {
   const lore = typeof rawLoreText === 'string' ? rawLoreText.trim() : '';
   const signals = LORE_SIGNALS.filter(({ pattern }) => pattern.test(lore));
   const combine = (key) => Object.assign({}, ...signals.map((signal) => signal[key]));
-  const sentences = lore.split(/(?<=[。！？.!?])\s*|[\r\n]+/).map((line) => line.trim()).filter(Boolean);
+  const sentences = (lore.match(/[^。！？.!?\r\n]+[。！？.!?]?/g) || []).map((line) => line.trim()).filter(Boolean);
   const relevant = sentences.find((line) => /从此|转折|那一刻|turning point|ever since/i.test(line));
   const keyword = relevant?.match(/从此|转折|那一刻|turning point|ever since/i)?.[0];
   const support = sentences.find((line) => /依靠|支持|信任|庇护|support|trust/i.test(line));

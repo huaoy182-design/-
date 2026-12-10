@@ -53,8 +53,10 @@ import {
   listAvailableSTCharacters,
   readCharacterLoreText,
 } from './adapters/stBridge.js';
+import { forceOpenAndResetModal, mountFloatingModal } from './ui/floatingModal.js';
+import { mountSettingsDrawer } from './ui/settingsDrawer.js';
 
-const UI_VERSION = '1.1.0';
+const UI_VERSION = '1.1.1';
 
 const runtime = {
   initialized: false,
@@ -606,6 +608,12 @@ export const psycheAtlasController = Object.freeze({
   updateSettings,
   indexApiModels,
   probeApiConnection,
+  openPhone: async () => {
+    if (typeof document !== 'undefined') {
+      mountFloatingModal(psycheAtlasController);
+    }
+    await forceOpenAndResetModal();
+  },
   getAllCharacters: () => listAllCharacters(),
   getKnownSTCharacters: () => listAvailableSTCharacters(),
   exportBackupJson: () => exportAllBackup(),
@@ -624,28 +632,21 @@ if (typeof globalThis !== 'undefined') {
   globalThis.psycheAtlasIntercept = psycheAtlasIntercept;
 }
 
-async function importUiModules() {
-  const modalUrl = new URL('./ui/floatingModal.js', import.meta.url);
-  const drawerUrl = new URL('./ui/settingsDrawer.js', import.meta.url);
-  if (modalUrl.protocol === 'http:' || modalUrl.protocol === 'https:') {
-    modalUrl.searchParams.set('v', UI_VERSION);
-    drawerUrl.searchParams.set('v', UI_VERSION);
-  }
-  const [modalMod, drawerMod] = await Promise.all([import(modalUrl.href), import(drawerUrl.href)]);
-  return { modalMod, drawerMod };
-}
-
 export async function ensureAtlasUiMounted() {
   if (typeof document === 'undefined') return false;
+  let modalOk = false;
+  let drawerOk = false;
   try {
-    const { modalMod, drawerMod } = await importUiModules();
-    modalMod.mountFloatingModal(psycheAtlasController);
-    const ok = drawerMod.mountSettingsDrawer(psycheAtlasController);
-    return Boolean(ok);
+    modalOk = Boolean(mountFloatingModal(psycheAtlasController));
   } catch (err) {
-    console.warn('[PsycheAtlas] UI mount warning:', err);
-    return false;
+    console.warn('[PsycheAtlas] modal mount warning:', err);
   }
+  try {
+    drawerOk = Boolean(mountSettingsDrawer(psycheAtlasController));
+  } catch (err) {
+    console.warn('[PsycheAtlas] drawer mount warning:', err);
+  }
+  return modalOk && drawerOk;
 }
 
 export function resetAtlasRuntimeForTests() {
@@ -677,6 +678,26 @@ export async function initPsycheAtlas() {
   }
   runtime.initialized = true;
 
+  // 先挂载 UI（绝不因 IndexedDB 慢或卡住导致界面消失）
+  if (typeof document !== 'undefined') {
+    const ok = await ensureAtlasUiMounted();
+    if (!ok && !runtime.stopDomWatcher) {
+      const timer = setInterval(() => {
+        ensureAtlasUiMounted().then((done) => {
+          if (done && getSTExtensionContainer() && runtime.stopDomWatcher) {
+            runtime.stopDomWatcher();
+          }
+        });
+      }, 450);
+      const stop = () => {
+        clearInterval(timer);
+        runtime.stopDomWatcher = null;
+      };
+      runtime.stopDomWatcher = stop;
+      setTimeout(stop, 20000);
+    }
+  }
+
   await ensureSettings();
   runtime.unbindEvents = bindSTEvents({
     onAppReady: () => {
@@ -692,25 +713,6 @@ export async function initPsycheAtlas() {
   });
 
   await syncActiveCharacter({ enrollIfMissing: false });
-
-  if (typeof document !== 'undefined') {
-    const ok = await ensureAtlasUiMounted();
-    if (!ok && !runtime.stopDomWatcher) {
-      const timer = setInterval(() => {
-        if (getSTExtensionContainer()) {
-          ensureAtlasUiMounted().then((done) => {
-            if (done && runtime.stopDomWatcher) runtime.stopDomWatcher();
-          });
-        }
-      }, 450);
-      const stop = () => {
-        clearInterval(timer);
-        runtime.stopDomWatcher = null;
-      };
-      runtime.stopDomWatcher = stop;
-      setTimeout(stop, 15000);
-    }
-  }
 }
 
 if (typeof window !== 'undefined' && typeof document !== 'undefined') {
