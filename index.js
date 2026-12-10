@@ -13,12 +13,17 @@
  */
 
 import {
+  AFFECT_KEYS,
+  AFFECT_SPECS,
+  clamp,
   createDefaultCharacterState,
   createDefaultSettings,
+  deriveRelationshipStage,
   isPlainObject,
   normalizeCharacterKey,
   normalizeCharacterState,
   normalizeSettings,
+  round1,
 } from './core/schema.js';
 import {
   applyAffectTurn,
@@ -62,7 +67,7 @@ import {
   readCharacterLoreText,
 } from './adapters/stBridge.js';
 
-const UI_VERSION = '1.0.0';
+const UI_VERSION = '1.1.0';
 
 const runtime = {
   initialized: false,
@@ -380,12 +385,13 @@ export async function runAutoTuneForRecentChat() {
     if (present.length === 0) return;
 
     const nowMs = getEffectiveDate(settings).getTime();
+    const unlockedPresent = present.filter((p) => !p.manualLocks?.characterLocked);
     /** @type {Map<string, { deltas: Record<string, number>, reason: string, isSincereComfort: boolean, source: 'ai' | 'local' }>} */
     const updateMap = new Map();
 
-    // 1. 优先调用主力 API 对所有在场角色一次性批量推理调参
-    if (settings.api.baseUrl && settings.api.model) {
-      const promptMsgs = buildMultiCharacterTunePrompt(present, recentMessages);
+    // 1. 优先调用主力 API 对所有未整角色锁定的在场角色一次性批量推理调参
+    if (unlockedPresent.length > 0 && settings.api.baseUrl && settings.api.model) {
+      const promptMsgs = buildMultiCharacterTunePrompt(unlockedPresent, recentMessages);
       const llmRes = await callPulseLLM(settings, promptMsgs);
       if (llmRes.ok) {
         const parsed = safeParseJson(llmRes.content);
@@ -397,12 +403,12 @@ export async function runAutoTuneForRecentChat() {
           if (!isPlainObject(item)) continue;
           const rawKey = String(item.characterKey || item.characterName || '').trim();
           if (!rawKey) continue;
-          const matched = present.find(
+          const matched = unlockedPresent.find(
             (p) =>
               p.characterKey.toLowerCase() === rawKey.toLowerCase() ||
               p.characterName.toLowerCase() === rawKey.toLowerCase(),
           );
-          const targetCharacter = matched || (present.length === 1 ? present[0] : null);
+          const targetCharacter = matched || (unlockedPresent.length === 1 ? unlockedPresent[0] : null);
           if (!targetCharacter) continue;
           updateMap.set(targetCharacter.characterKey, {
             deltas: isPlainObject(item.deltas) ? item.deltas : {},
@@ -416,9 +422,13 @@ export async function runAutoTuneForRecentChat() {
       }
     }
 
-    // 2. 对未获取到 AI 结果的在场角色使用纯本地韵律降级估算（保证 100% 不断链）
+    // 2. 对未获取到 AI 结果的在场角色使用纯本地韵律降级估算（保证 100% 不断链，且严格遵守单参数/全角色手动锁）
     const tunedNames = [];
     for (const charState of present) {
+      if (charState.manualLocks?.characterLocked) {
+        tunedNames.push(`${charState.characterName}(手动锁定)`);
+        continue;
+      }
       let plan = updateMap.get(charState.characterKey);
       if (!plan) {
         const local = estimateLocalTurnDeltas(charState, recentMessages);
@@ -445,35 +455,231 @@ export async function runAutoTuneForRecentChat() {
       tunedNames.push(saved.characterName);
     }
 
-    runtime.statusMessage = `已完成本轮情绪自动调参（更新角色：${tunedNames.join('、')}）`;
+    runtime.statusMessage = `已完成本轮情绪自动调参（角色：${tunedNames.join('、')}）`;
     notifyListeners();
   });
 }
 
 /* ============================================================================
- * 暴露给悬浮窗与设置面板的交互控制方法
+ * 暴露给悬浮窗与设置面板的交互控制方法（支持任意手动调参、单参数锁定与整角色纯手动控场）
  * ============================================================================ */
 
-export async function updateCharacterFromUI(characterKey, mutator) {
+function syncLiveInjectionIfActive(savedState) {
+  if (!savedState || runtime.activeCharacterKey !== savedState.characterKey) return;
+  runtime.activeState = savedState;
+  if (!runtime.settings.enabled) {
+    injectDirectorPrompt('', 1);
+    return;
+  }
+  const effDate = getEffectiveDate(runtime.settings);
+  const promptText = buildDirectorPrompt(savedState, {
+    currentDate: effDate,
+    maxChars: runtime.settings.maxPromptChars,
+  });
+  injectDirectorPrompt(promptText, 1);
+  runtime.lastInjectedPrompt = promptText;
+}
+
+/**
+ * 通用 UI 手动状态修改器：
+ * - 自动同步亲密度对应的关系阶段 `relationshipStage`；
+ * - 若情绪数值发生手动变动，刷新 `lastInteractionAt` 防止下一条消息发送前被时间衰减覆盖；
+ * - 若为当前活跃角色，0ms 同步刷新酒馆扩展注入提示词。
+ *
+ * @param {string} characterKey
+ * @param {(draft: any) => any} mutator
+ * @param {{ logReason?: string, touchInteractionTime?: boolean }} [options={}]
+ */
+export async function updateCharacterFromUI(characterKey, mutator, options = {}) {
   const key = normalizeCharacterKey(characterKey);
   return enqueueTask(async () => {
+    await ensureSettings();
     const current = await getCharacterState(key);
+    const beforeAffect = { ...current.affect };
     const draft = normalizeCharacterState(current);
     const res = await mutator(draft);
-    const target = isPlainObject(res) ? res : draft;
+    const target = normalizeCharacterState(isPlainObject(res) ? res : draft);
     const effDate = getEffectiveDate(runtime.settings);
+    const nowMs = effDate.getTime();
+
     const inhib = computeInhibition(target, effDate);
-    if (target.affect.inhibitionOverride === null) {
+    if (!inhib.breakdown.isOverridden) {
       target.affect.inhibition = inhib.inhibition;
     }
+    target.relationshipStage = deriveRelationshipStage(target.affect.intimacy);
+
+    /** @type {Record<string, number>} */
+    const manualDeltas = {};
+    for (const k of AFFECT_KEYS) {
+      const diff = round1(target.affect[k] - beforeAffect[k]);
+      if (diff !== 0) manualDeltas[k] = diff;
+    }
+
+    const hasAffectChange = Object.keys(manualDeltas).length > 0;
+    if (hasAffectChange && options.touchInteractionTime !== false) {
+      target.meta.lastInteractionAt = nowMs;
+      target.meta.lastSeparationHours = 0;
+    }
     target.meta.updatedAt = Date.now();
+
+    if (typeof options.logReason === 'string' && options.logReason.trim() && hasAffectChange) {
+      const dom = computeDominantEmotion(target);
+      target.history = [
+        ...(target.history || []).slice(-29),
+        {
+          id: `manual_${Date.now()}_${Math.floor(Math.random() * 1000)}`,
+          timestamp: nowMs,
+          source: 'manual',
+          reason: options.logReason.trim(),
+          appliedDeltas: manualDeltas,
+          dominantEmotion: dom.key,
+        },
+      ];
+    }
+
     const saved = await saveCharacterState(key, target);
-    if (runtime.activeCharacterKey === key) {
-      runtime.activeState = saved;
+    syncLiveInjectionIfActive(saved);
+    if (typeof options.logReason === 'string' && options.logReason.trim()) {
+      runtime.statusMessage = options.logReason.trim();
     }
     notifyListeners();
     return saved;
   });
+}
+
+/**
+ * 手动精确设置某角色任意单个情绪维度的值（支持直接手输数字、±1 微调、可选同时锁定该维度）。
+ * @param {string} characterKey
+ * @param {string} affectKey
+ * @param {number} rawValue
+ * @param {{ pinLock?: boolean, recordLog?: boolean }} [options={}]
+ */
+export async function setCharacterAffectValue(characterKey, affectKey, rawValue, options = {}) {
+  const spec = AFFECT_SPECS[affectKey];
+  if (!spec) throw new Error(`Unknown affect key: ${affectKey}`);
+  const val = round1(clamp(rawValue, spec.min, spec.max, spec.defaultVal));
+
+  return updateCharacterFromUI(
+    characterKey,
+    (draft) => {
+      if (affectKey === 'inhibition') {
+        draft.affect.inhibitionOverride = val;
+        draft.affect.inhibition = val;
+      } else {
+        draft.affect[affectKey] = val;
+      }
+      if (options.pinLock === true && !draft.manualLocks.lockedAffectKeys.includes(affectKey)) {
+        draft.manualLocks.lockedAffectKeys.push(affectKey);
+      }
+      return draft;
+    },
+    {
+      logReason: options.recordLog ? `手动调整「${spec.label}」至 ${val} 点` : undefined,
+    },
+  );
+}
+
+/**
+ * 切换或设置某角色的「纯手动控场模式」（开启后冻结 AI 与时间对该角色的所有自动参数增减）。
+ * @param {string} characterKey
+ * @param {boolean} [forceLocked]
+ */
+export async function toggleCharacterManualMode(characterKey, forceLocked) {
+  return updateCharacterFromUI(
+    characterKey,
+    (draft) => {
+      const nextLocked =
+        typeof forceLocked === 'boolean' ? forceLocked : !draft.manualLocks.characterLocked;
+      draft.manualLocks.characterLocked = nextLocked;
+      runtime.statusMessage = nextLocked
+        ? `🖐️ 已为「${draft.characterName}」开启纯手动控场锁定（AI 与时间不再自动改写其参数）`
+        : `🤖 已为「${draft.characterName}」恢复 AI 随对话自动调参模式（仍可随时手动微调）`;
+      return draft;
+    },
+    { touchInteractionTime: false },
+  );
+}
+
+/**
+ * 切换或设置某角色单个情绪维度的独立锁定状态（锁定后仅该维度保持手动值，其余维度继续随 AI 演化）。
+ * @param {string} characterKey
+ * @param {string} affectKey
+ * @param {boolean} [forceLocked]
+ */
+export async function toggleAffectKeyLock(characterKey, affectKey, forceLocked) {
+  const spec = AFFECT_SPECS[affectKey];
+  if (!spec) throw new Error(`Unknown affect key: ${affectKey}`);
+
+  return updateCharacterFromUI(
+    characterKey,
+    (draft) => {
+      const list = Array.isArray(draft.manualLocks.lockedAffectKeys)
+        ? [...draft.manualLocks.lockedAffectKeys]
+        : [];
+      const has = list.includes(affectKey);
+      const shouldLock = typeof forceLocked === 'boolean' ? forceLocked : !has;
+      if (shouldLock && !has) {
+        list.push(affectKey);
+        if (affectKey === 'inhibition' && draft.affect.inhibitionOverride === null) {
+          draft.affect.inhibitionOverride = draft.affect.inhibition;
+        }
+      } else if (!shouldLock) {
+        const idx = list.indexOf(affectKey);
+        if (idx >= 0) list.splice(idx, 1);
+        if (affectKey === 'inhibition') {
+          draft.affect.inhibitionOverride = null;
+        }
+      }
+      draft.manualLocks.lockedAffectKeys = list;
+      runtime.statusMessage = shouldLock
+        ? `🔒 已锁定「${draft.characterName}」的 ${spec.label} = ${draft.affect[affectKey]} 点（AI 不会改写此项）`
+        : `🔓 已解锁「${draft.characterName}」的 ${spec.label}（恢复随对话自然演化）`;
+      return draft;
+    },
+    { touchInteractionTime: false },
+  );
+}
+
+/**
+ * 一键解除某角色的所有手动单参数锁与整角色锁定。
+ * @param {string} characterKey
+ */
+export async function unlockAllAffectKeys(characterKey) {
+  return updateCharacterFromUI(
+    characterKey,
+    (draft) => {
+      draft.manualLocks = { characterLocked: false, lockedAffectKeys: [] };
+      draft.affect.inhibitionOverride = null;
+      runtime.statusMessage = `🔓 已解除「${draft.characterName}」全部手动参数锁定`;
+      return draft;
+    },
+    { touchInteractionTime: false },
+  );
+}
+
+/**
+ * 立即把指定（或当前活跃）角色的最新手动参数重新编译并写入酒馆提示词注入槽位。
+ * @param {string} [characterKey]
+ */
+export async function applyManualInjectionNow(characterKey) {
+  const settings = await ensureSettings();
+  const identity = getActiveCharacterIdentity();
+  const key = normalizeCharacterKey(
+    characterKey || runtime.activeCharacterKey || identity?.characterKey || '',
+  );
+  const state = await getCharacterState(key);
+  runtime.activeCharacterKey = state.characterKey;
+  runtime.activeState = state;
+  const effDate = getEffectiveDate(settings);
+  const promptText = settings.enabled
+    ? buildDirectorPrompt(state, { currentDate: effDate, maxChars: settings.maxPromptChars })
+    : '';
+  injectDirectorPrompt(promptText, 1);
+  runtime.lastInjectedPrompt = promptText;
+  const dom = computeDominantEmotion(state);
+  runtime.statusMessage = `⚡ 已将「${state.characterName}」当前手动参数立即写入下一轮提示词（${dom.icon}${dom.label} ${dom.value} 点）`;
+  notifyListeners();
+  return promptText;
 }
 
 export async function simulateSeparationHours(characterKey, hours = 72) {
@@ -488,7 +694,14 @@ export async function simulateSeparationHours(characterKey, hours = 72) {
     current.meta.lastInteractionAt = nowMs - Math.round(hours * 3600000);
     current.meta.updatedAt = current.meta.lastInteractionAt;
     current.meta.lastSeparationHours = 0;
-    const { state: evolved, deltas } = applyTemporalEvolution(current, nowMs);
+    const origCharLocked = current.manualLocks?.characterLocked === true;
+    const tempForSim = origCharLocked
+      ? { ...current, manualLocks: { ...current.manualLocks, characterLocked: false } }
+      : current;
+    const { state: evolved, deltas } = applyTemporalEvolution(tempForSim, nowMs);
+    if (origCharLocked) {
+      evolved.manualLocks.characterLocked = true;
+    }
     const dom = computeDominantEmotion(evolved);
     evolved.history = [
       ...(evolved.history || []).slice(-29),
@@ -502,7 +715,7 @@ export async function simulateSeparationHours(characterKey, hours = 72) {
       },
     ];
     const saved = await saveCharacterState(key, evolved);
-    if (runtime.activeCharacterKey === key) runtime.activeState = saved;
+    syncLiveInjectionIfActive(saved);
     runtime.statusMessage = `已模拟「${saved.characterName}」分别 ${hours} 小时（当前思念值 ${saved.affect.longing} 点）`;
     notifyListeners();
     return saved;
@@ -522,7 +735,7 @@ export async function applyManualScenario(characterKey, rawDeltas, reason, extra
       ...extraOpts,
     });
     const saved = await saveCharacterState(key, next);
-    if (runtime.activeCharacterKey === key) runtime.activeState = saved;
+    syncLiveInjectionIfActive(saved);
     runtime.statusMessage = reason;
     notifyListeners();
     return saved;
@@ -548,7 +761,7 @@ export async function resetCharacterToBaseline(characterKey) {
     current.affect.inhibition = inhib.inhibition;
 
     const saved = await saveCharacterState(key, current);
-    if (runtime.activeCharacterKey === key) runtime.activeState = saved;
+    syncLiveInjectionIfActive(saved);
     runtime.statusMessage = `已将「${saved.characterName}」瞬时情绪恢复至个人基准线（保留亲密度与性格基底）`;
     notifyListeners();
     return saved;
@@ -587,6 +800,11 @@ export const humanPulseController = Object.freeze({
   bootstrapCharacter,
   runAutoTuneForRecentChat,
   updateCharacterFromUI,
+  setCharacterAffectValue,
+  toggleCharacterManualMode,
+  toggleAffectKeyLock,
+  unlockAllAffectKeys,
+  applyManualInjectionNow,
   simulateSeparationHours,
   applyManualScenario,
   resetCharacterToBaseline,

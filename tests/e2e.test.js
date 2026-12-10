@@ -13,13 +13,18 @@ import {
 } from '../adapters/storageIdb.js';
 import { callPulseLLM, fetchAvailableModels, testPulseApiConnection } from '../adapters/apiClient.js';
 import {
+  applyManualInjectionNow,
   ensureCharacterProfile,
   getRuntimeSnapshot,
   humanPulseIntercept,
   initHumanPulse,
   resetPulseRuntimeForTests,
   runAutoTuneForRecentChat,
+  setCharacterAffectValue,
   simulateSeparationHours,
+  toggleAffectKeyLock,
+  toggleCharacterManualMode,
+  unlockAllAffectKeys,
   updateSettings,
   waitForPulseQueue,
 } from '../index.js';
@@ -246,7 +251,98 @@ describe('HumanPulse 端到端全链路与静态架构守卫验收', () => {
     expect(getRuntimeSnapshot().settings.enabled).toBe(true);
   });
 
-  it('3. 静态架构守卫：零运行时依赖、全相对 .js 导入、core 零宿主依赖、CSS 全 .hp- 命名空间隔离', () => {
+  it('3. 手动调参与双级锁定：精确手输/微调即时生效、单项🔒锁定防AI与时间覆盖、整角色纯手动控场模式', async () => {
+    const injected = [];
+    const mockChat = [
+      { is_user: true, name: 'User', mes: '美咲，别害羞了，素秋刚给你倒了杯热茶。' },
+      { is_user: false, name: '美咲', mes: '谢、谢谢……' },
+    ];
+
+    globalThis.SillyTavern = {
+      getContext: () => ({
+        characterId: 0,
+        chatId: 'chat_manual_test',
+        name2: '美咲',
+        characters: [{ name: '美咲', avatar: 'misaki.png', description: '' }],
+        chat: mockChat,
+        extension_prompt_types: { IN_CHAT: 1 },
+        extension_prompt_roles: { SYSTEM: 0 },
+        setExtensionPrompt: (_key, text) => injected.push(text),
+        event_types: {},
+        eventSource: { on() {}, off() {} },
+      }),
+    };
+
+    await updateSettings(createDefaultSettings({ autoBootstrapFromWorldInfo: false }));
+    await initHumanPulse();
+    await ensureCharacterProfile('素秋', '素秋');
+
+    // 1) 手动直接将亲密度调到 88、害羞调到 91 并单项锁定害羞（验证不受单轮步长限制，且立即同步亲密期与注入块）
+    const afterIntimacy = await setCharacterAffectValue('misaki.png', 'intimacy', 88, { recordLog: true });
+    expect(afterIntimacy.relationshipStage).toBe('intimate');
+    const afterShame = await setCharacterAffectValue('misaki.png', 'shame', 91, {
+      pinLock: true,
+      recordLog: true,
+    });
+    expect(afterShame.affect.shame).toBe(91);
+    expect(afterShame.manualLocks.lockedAffectKeys).toContain('shame');
+    expect(injected[injected.length - 1]).toContain('91');
+
+    // 2) 发送下一句触发 humanPulseIntercept + AI 自动调参（AI 试图把害羞降掉 -20、愉悦 +10）
+    globalThis.fetch = async () =>
+      makeMockResponse(200, {
+        choices: [
+          {
+            message: {
+              content: JSON.stringify({
+                updates: [
+                  { characterKey: 'misaki.png', reason: '试图降低害羞并提升愉悦', deltas: { shame: -20, valence: 10 } },
+                  { characterKey: '素秋', reason: '微笑回应', deltas: { valence: 9 } },
+                ],
+              }),
+            },
+          },
+        ],
+      });
+    await updateSettings(
+      createDefaultSettings({
+        autoBootstrapFromWorldInfo: false,
+        api: { baseUrl: 'https://mock.pulse/v1', apiKey: 'sk-test', model: 'pulse-mini' },
+      }),
+    );
+
+    await humanPulseIntercept(mockChat, 4096, () => {}, 'normal');
+    await runAutoTuneForRecentChat();
+
+    const afterAiWithPin = await getCharacterState('misaki.png');
+    // 被单项🔒锁定的害羞严格保持手动设定的 91 点，而未锁定的愉悦度正常随 AI 演化！
+    expect(afterAiWithPin.affect.shame).toBe(91);
+    expect(afterAiWithPin.affect.valence).toBeGreaterThan(0);
+
+    // 3) 开启美咲「整角色纯手动控场锁定」，手动设怒气 89，再跑 AI 自动调参：美咲所有参数冻结不变，同场素秋仍自动演化
+    await toggleCharacterManualMode('misaki.png', true);
+    await setCharacterAffectValue('misaki.png', 'anger', 89);
+    const valenceBefore = (await getCharacterState('misaki.png')).affect.valence;
+    const suqiuBefore = (await getCharacterState('素秋')).affect.valence;
+
+    await runAutoTuneForRecentChat();
+    const lockedMisaki = await getCharacterState('misaki.png');
+    const unlockedSuqiu = await getCharacterState('素秋');
+    expect(lockedMisaki.affect.anger).toBe(89);
+    expect(lockedMisaki.affect.valence).toBe(valenceBefore);
+    expect(unlockedSuqiu.affect.valence).toBeGreaterThan(suqiuBefore);
+
+    // 4) 一键解除全部锁定并手动立即写入提示词
+    await unlockAllAffectKeys('misaki.png');
+    await toggleAffectKeyLock('misaki.png', 'anger', false);
+    const unlocked = await getCharacterState('misaki.png');
+    expect(unlocked.manualLocks.characterLocked).toBe(false);
+    expect(unlocked.manualLocks.lockedAffectKeys).toHaveLength(0);
+    const promptNow = await applyManualInjectionNow('misaki.png');
+    expect(promptNow).toContain('89');
+  });
+
+  it('4. 静态架构守卫：零运行时依赖、全相对 .js 导入、core 零宿主依赖、CSS 全 .hp- 命名空间隔离', () => {
     const pkg = JSON.parse(readFileSync(resolve(ROOT_DIR, 'package.json'), 'utf8'));
     expect(pkg.dependencies).toBeUndefined();
     expect(Object.keys(pkg.devDependencies || {})).toEqual(['vitest']);

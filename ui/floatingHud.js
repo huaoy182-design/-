@@ -183,7 +183,7 @@ export function mountFloatingHud(controller) {
   const header = el('div', 'hp-hud-header');
   const brand = el('div', 'hp-brand-wrap');
   brand.appendChild(el('span', 'hp-brand-title', '💓 HumanPulse 心脉调音台'));
-  brand.appendChild(el('span', 'hp-ver-pill', 'v1.0.0'));
+  brand.appendChild(el('span', 'hp-ver-pill', 'v1.1.0'));
   const headerRight = el('div', 'hp-btn-row');
   const btnRefresh = el('button', 'hp-icon-btn', '↻');
   btnRefresh.type = 'button';
@@ -336,6 +336,36 @@ export function mountFloatingHud(controller) {
   });
   panelMixer.appendChild(previewCard);
 
+  // 手动调参与参数锁定控制台（支持随时手动微调、单参数🔒锁定或整角色纯手动控场）
+  const manualBar = el('div', 'hp-manual-bar');
+  const manualHead = el('div', 'hp-row-between');
+  manualHead.appendChild(el('span', 'hp-section-title', '🖐️ 手动调参与参数锁定控制'));
+  const manualModeBadge = el('span', 'hp-badge hp-badge-ok', '🤖 AI自动 + 可随时手调');
+  manualHead.appendChild(manualModeBadge);
+  manualBar.appendChild(manualHead);
+
+  const manualModeSwitchWrap = el('label', 'hp-switch');
+  const chkCharManualLock = /** @type {HTMLInputElement} */ (el('input'));
+  chkCharManualLock.type = 'checkbox';
+  manualModeSwitchWrap.appendChild(chkCharManualLock);
+  manualModeSwitchWrap.appendChild(
+    el('span', '', '开启「纯手动控场锁定」（冻结 AI 与时间自动增减，完全按手动数值演绎）'),
+  );
+  manualBar.appendChild(manualModeSwitchWrap);
+
+  const manualBarBtns = el('div', 'hp-btn-grid');
+  const btnApplyManualNow = el('button', 'hp-btn hp-btn-primary', '⚡ 立即应用手动参数到下一句');
+  btnApplyManualNow.type = 'button';
+  const btnUnlockAllLocks = el('button', 'hp-btn', '🔓 一键解除全部参数锁');
+  btnUnlockAllLocks.type = 'button';
+  manualBarBtns.appendChild(btnApplyManualNow);
+  manualBarBtns.appendChild(btnUnlockAllLocks);
+  manualBar.appendChild(manualBarBtns);
+  manualBar.appendChild(
+    el('div', 'hp-muted', '提示：直接拖滑块、点 ±1/±5 或点击右侧数字框手输精确值；点单项「🔓」可单独锁定该参数不被 AI 改写。'),
+  );
+  panelMixer.appendChild(manualBar);
+
   // 快捷情境模拟按钮组
   const quickCard = el('div', 'hp-card');
   quickCard.appendChild(el('div', 'hp-section-title', '⚡ 快捷情境与时空模拟'));
@@ -374,8 +404,8 @@ export function mountFloatingHud(controller) {
   quickCard.appendChild(timeSimRow);
   panelMixer.appendChild(quickCard);
 
-  // 12 维情绪滑块矩阵
-  /** @type {Record<string, { input: HTMLInputElement, scoreEl: HTMLElement, badgeEl: HTMLElement }>} */
+  // 12 维情绪滑块矩阵（带直接手输数字框、±1/±5 精确步进按钮、单参数独立锁定按钮）
+  /** @type {Record<string, { cardEl: HTMLElement, input: HTMLInputElement, numInput: HTMLInputElement, lockBtn: HTMLButtonElement, badgeEl: HTMLElement, stepBtns: Array<{ btn: HTMLButtonElement, delta: number }> }>} */
   const affectControls = {};
   for (const grp of AFFECT_GROUPS) {
     const grpCard = el('div', 'hp-card');
@@ -390,12 +420,30 @@ export function mountFloatingHud(controller) {
 
       const right = el('span', 'hp-slider-right');
       const badgeEl = el('span', 'hp-badge', '常态');
-      const scoreEl = el('span', 'hp-mono', String(spec.defaultVal));
-      scoreEl.style.color = spec.color;
+      const lockBtn = /** @type {HTMLButtonElement} */ (el('button', 'hp-lock-btn', '🔓'));
+      lockBtn.type = 'button';
+      lockBtn.title = '点击锁定/解锁此参数（锁定后 AI 与时间不会自动改写此项）';
+
+      const numInput = /** @type {HTMLInputElement} */ (el('input', 'hp-num-input'));
+      numInput.type = 'number';
+      numInput.min = String(spec.min);
+      numInput.max = String(spec.max);
+      numInput.step = '0.5';
+      numInput.value = String(spec.defaultVal);
+      numInput.style.color = spec.color;
+      numInput.title = `直接输入精确点数 (${spec.min} ~ ${spec.max})`;
+
       right.appendChild(badgeEl);
-      right.appendChild(scoreEl);
+      right.appendChild(lockBtn);
+      right.appendChild(numInput);
       head.appendChild(left);
       head.appendChild(right);
+
+      const stepper = el('div', 'hp-manual-stepper');
+      const btnM5 = /** @type {HTMLButtonElement} */ (el('button', 'hp-step-btn', '-5'));
+      btnM5.type = 'button';
+      const btnM1 = /** @type {HTMLButtonElement} */ (el('button', 'hp-step-btn', '-1'));
+      btnM1.type = 'button';
 
       const input = /** @type {HTMLInputElement} */ (el('input', 'hp-range'));
       input.type = 'range';
@@ -405,20 +453,48 @@ export function mountFloatingHud(controller) {
       input.value = String(spec.defaultVal);
       input.style.accentColor = spec.color;
 
+      const btnP1 = /** @type {HTMLButtonElement} */ (el('button', 'hp-step-btn', '+1'));
+      btnP1.type = 'button';
+      const btnP5 = /** @type {HTMLButtonElement} */ (el('button', 'hp-step-btn', '+5'));
+      btnP5.type = 'button';
+
+      stepper.appendChild(btnM5);
+      stepper.appendChild(btnM1);
+      stepper.appendChild(input);
+      stepper.appendChild(btnP1);
+      stepper.appendChild(btnP5);
+
       sc.appendChild(head);
-      sc.appendChild(input);
+      sc.appendChild(stepper);
       sc.appendChild(el('div', 'hp-muted', spec.desc));
       grpCard.appendChild(sc);
-      affectControls[key] = { input, scoreEl, badgeEl };
+      affectControls[key] = {
+        cardEl: sc,
+        input,
+        numInput,
+        lockBtn,
+        badgeEl,
+        stepBtns: [
+          { btn: btnM5, delta: -5 },
+          { btn: btnM1, delta: -1 },
+          { btn: btnP1, delta: 1 },
+          { btn: btnP5, delta: 5 },
+        ],
+      };
     }
 
     if (grp.keys.includes('inhibition')) {
       const btnUnlockInhib = el('button', 'hp-btn hp-btn-full', '🔓 解除手动防线锁定（恢复随深夜/脆弱/怒气自动计算）');
       btnUnlockInhib.type = 'button';
-      btnUnlockInhib.addEventListener('click', () => {
-        mutateSelectedCharacter((draft) => {
-          draft.affect.inhibitionOverride = null;
-        }, false);
+      btnUnlockInhib.addEventListener('click', async () => {
+        if (selectedCharKey) {
+          await controller.toggleAffectKeyLock(selectedCharKey, 'inhibition', false);
+          await refreshHud();
+        } else {
+          mutateSelectedCharacter((draft) => {
+            draft.affect.inhibitionOverride = null;
+          }, false);
+        }
       });
       grpCard.appendChild(btnUnlockInhib);
     }
@@ -451,28 +527,83 @@ export function mountFloatingHud(controller) {
   panelLogs.appendChild(logsCard);
 
   const traitsCard = el('div', 'hp-card');
-  traitsCard.appendChild(el('div', 'hp-section-title', '🧬 7 维角色性格基底（决定情绪增减速度与口是心非方式）'));
-  /** @type {Record<string, { input: HTMLInputElement, scoreEl: HTMLElement }>} */
+  traitsCard.appendChild(el('div', 'hp-section-title', '🧬 7 维角色性格基底（支持滑块、±1 微调或直接输入数字）'));
+  /** @type {Record<string, { input: HTMLInputElement, numInput: HTMLInputElement, stepBtns: Array<{ btn: HTMLButtonElement, delta: number }> }>} */
   const traitControls = {};
   for (const key of TRAIT_KEYS) {
     const spec = TRAIT_SPECS[key];
     const sc = el('div', 'hp-slider-card');
     const head = el('div', 'hp-slider-head');
     head.appendChild(el('span', 'hp-slider-name', spec.label));
-    const scoreEl = el('span', 'hp-mono', String(spec.defaultVal));
-    head.appendChild(scoreEl);
+    const numInput = /** @type {HTMLInputElement} */ (el('input', 'hp-num-input'));
+    numInput.type = 'number';
+    numInput.min = '0';
+    numInput.max = '100';
+    numInput.step = '1';
+    numInput.value = String(spec.defaultVal);
+    head.appendChild(numInput);
+
+    const stepper = el('div', 'hp-manual-stepper');
+    const btnM5 = /** @type {HTMLButtonElement} */ (el('button', 'hp-step-btn', '-5'));
+    btnM5.type = 'button';
+    const btnM1 = /** @type {HTMLButtonElement} */ (el('button', 'hp-step-btn', '-1'));
+    btnM1.type = 'button';
     const input = /** @type {HTMLInputElement} */ (el('input', 'hp-range'));
     input.type = 'range';
     input.min = '0';
     input.max = '100';
     input.step = '1';
     input.value = String(spec.defaultVal);
+    const btnP1 = /** @type {HTMLButtonElement} */ (el('button', 'hp-step-btn', '+1'));
+    btnP1.type = 'button';
+    const btnP5 = /** @type {HTMLButtonElement} */ (el('button', 'hp-step-btn', '+5'));
+    btnP5.type = 'button';
+    stepper.appendChild(btnM5);
+    stepper.appendChild(btnM1);
+    stepper.appendChild(input);
+    stepper.appendChild(btnP1);
+    stepper.appendChild(btnP5);
+
     sc.appendChild(head);
-    sc.appendChild(input);
+    sc.appendChild(stepper);
     sc.appendChild(el('div', 'hp-muted', `0 = ${spec.low}  ↔  100 = ${spec.high}`));
     traitsCard.appendChild(sc);
-    traitControls[key] = { input, scoreEl };
+    traitControls[key] = {
+      input,
+      numInput,
+      stepBtns: [
+        { btn: btnM5, delta: -5 },
+        { btn: btnM1, delta: -1 },
+        { btn: btnP1, delta: 1 },
+        { btn: btnP5, delta: 5 },
+      ],
+    };
   }
+
+  const BASELINE_SPECS = [
+    { key: 'valence', label: '稳态基准·愉悦度 (-60~60)', min: -60, max: 60 },
+    { key: 'arousal', label: '稳态基准·唤醒度 (5~70)', min: 5, max: 70 },
+    { key: 'energy', label: '稳态基准·精力 (30~100)', min: 30, max: 100 },
+    { key: 'trust', label: '稳态基准·信任度 (10~95)', min: 10, max: 95 },
+    { key: 'vulnerability', label: '稳态基准·脆弱度 (5~65)', min: 5, max: 65 },
+  ];
+  traitsCard.appendChild(el('div', 'hp-section-title', '⚓ 5 维个人情绪回落基准线（手动设定平静时的默认状态）'));
+  const baselineGrid = el('div', 'hp-btn-grid');
+  /** @type {Record<string, HTMLInputElement>} */
+  const baselineInputs = {};
+  for (const b of BASELINE_SPECS) {
+    const f = el('div', 'hp-field');
+    f.appendChild(el('label', 'hp-label', b.label));
+    const inp = /** @type {HTMLInputElement} */ (el('input', 'hp-input'));
+    inp.type = 'number';
+    inp.min = String(b.min);
+    inp.max = String(b.max);
+    inp.step = '1';
+    f.appendChild(inp);
+    baselineGrid.appendChild(f);
+    baselineInputs[b.key] = inp;
+  }
+  traitsCard.appendChild(baselineGrid);
 
   const makeInputField = (labelTxt, ph) => {
     const f = el('div', 'hp-field');
@@ -641,14 +772,40 @@ export function mountFloatingHud(controller) {
     }
     rawPromptBox.textContent = preview.promptPreview;
 
-    // 12 维滑块右侧分数与档位徽章
+    // 同步手动锁定控制栏与 12 维滑块右侧手输框、锁定徽章、档位徽章
+    const locks = state.manualLocks || { characterLocked: false, lockedAffectKeys: [] };
+    const lockedSet = new Set(Array.isArray(locks.lockedAffectKeys) ? locks.lockedAffectKeys : []);
+    const isCharLocked = locks.characterLocked === true;
+    chkCharManualLock.checked = isCharLocked;
+    manualBar.classList.toggle('hp-manual-bar-locked', isCharLocked || lockedSet.size > 0);
+    if (isCharLocked) {
+      manualModeBadge.textContent = '🔒 纯手动控场锁定中';
+      manualModeBadge.className = 'hp-badge hp-badge-elevated';
+    } else if (lockedSet.size > 0) {
+      manualModeBadge.textContent = `🖐️ 已单独锁 ${lockedSet.size} 项 + AI协同`;
+      manualModeBadge.className = 'hp-badge hp-badge-elevated';
+    } else {
+      manualModeBadge.textContent = '🤖 AI自动 + 可随时手调';
+      manualModeBadge.className = 'hp-badge hp-badge-ok';
+    }
+
     for (const key of AFFECT_KEYS) {
       const ctrl = affectControls[key];
       const val = key === 'inhibition' ? inhib.inhibition : state.affect[key];
       const z = getAffectZone(key, val);
-      ctrl.scoreEl.textContent = fmtScore(val);
+      const isKeyLocked =
+        isCharLocked ||
+        lockedSet.has(key) ||
+        (key === 'inhibition' && inhib.breakdown.isOverridden);
+
+      ctrl.cardEl.classList.toggle('hp-slider-card-locked', isKeyLocked);
+      ctrl.lockBtn.classList.toggle('hp-lock-btn-active', isKeyLocked);
+      ctrl.lockBtn.textContent = isKeyLocked ? '🔒已锁' : '🔓';
       ctrl.badgeEl.textContent = getZoneLabel(z);
       ctrl.badgeEl.className = `hp-badge ${z === 'extreme_high' || z === 'extreme_low' ? 'hp-badge-extreme' : z === 'elevated' ? 'hp-badge-elevated' : ''}`;
+      if (document.activeElement !== ctrl.numInput) {
+        ctrl.numInput.value = fmtScore(val);
+      }
       if (document.activeElement !== ctrl.input) {
         ctrl.input.value = String(Math.round(val));
       }
@@ -664,8 +821,18 @@ export function mountFloatingHud(controller) {
 
   const syncFormInputs = (state, settings) => {
     for (const k of TRAIT_KEYS) {
-      traitControls[k].input.value = String(Math.round(state.traits[k]));
-      traitControls[k].scoreEl.textContent = fmtScore(state.traits[k]);
+      if (document.activeElement !== traitControls[k].input) {
+        traitControls[k].input.value = String(Math.round(state.traits[k]));
+      }
+      if (document.activeElement !== traitControls[k].numInput) {
+        traitControls[k].numInput.value = fmtScore(state.traits[k]);
+      }
+    }
+    for (const b of BASELINE_SPECS) {
+      const bInp = baselineInputs[b.key];
+      if (bInp && document.activeElement !== bInp) {
+        bInp.value = fmtScore(state.profile.baselines[b.key]);
+      }
     }
     if (document.activeElement !== fldSpeech.inp) fldSpeech.inp.value = state.profile.speechStyle || '';
     if (document.activeElement !== fldLandmines.inp) fldLandmines.inp.value = (state.profile.landmines || []).join(', ');
@@ -927,19 +1094,69 @@ export function mountFloatingHud(controller) {
     await refreshHud();
   });
 
-  // 12 维滑块拖动：0ms 实时刷新导演预览并防抖落盘
+  // 手动控场锁定栏事件
+  chkCharManualLock.addEventListener('change', async () => {
+    if (!selectedCharKey) return;
+    await controller.toggleCharacterManualMode(selectedCharKey, Boolean(chkCharManualLock.checked));
+    await refreshHud();
+  });
+
+  btnApplyManualNow.addEventListener('click', async () => {
+    await controller.applyManualInjectionNow(selectedCharKey || undefined);
+    await refreshHud();
+  });
+
+  btnUnlockAllLocks.addEventListener('click', async () => {
+    if (!selectedCharKey) return;
+    await controller.unlockAllAffectKeys(selectedCharKey);
+    await refreshHud();
+  });
+
+  // 12 维情绪手动调节（滑块拖动 + 直接手输数字 + ±1/±5 精确步进 + 单参数独立🔒锁定）
+  const applyManualAffectVal = (key, rawVal, debounceSave = true) => {
+    const spec = AFFECT_SPECS[key];
+    const clamped = round1(clamp(rawVal, spec.min, spec.max, draftCharState.affect[key]));
+    mutateSelectedCharacter((draft) => {
+      if (key === 'inhibition') {
+        draft.affect.inhibitionOverride = clamped;
+        draft.affect.inhibition = clamped;
+      } else {
+        draft.affect[key] = clamped;
+      }
+    }, debounceSave);
+  };
+
   for (const key of AFFECT_KEYS) {
     const ctrl = affectControls[key];
     ctrl.input.addEventListener('input', () => {
-      const val = Number(ctrl.input.value);
-      mutateSelectedCharacter((draft) => {
-        if (key === 'inhibition') {
-          draft.affect.inhibitionOverride = round1(val);
-          draft.affect.inhibition = round1(val);
-        } else {
-          draft.affect[key] = round1(val);
-        }
-      }, true);
+      applyManualAffectVal(key, Number(ctrl.input.value), true);
+    });
+    ctrl.numInput.addEventListener('change', () => {
+      applyManualAffectVal(key, Number(ctrl.numInput.value), false);
+    });
+    ctrl.numInput.addEventListener('input', () => {
+      const parsed = Number(ctrl.numInput.value);
+      if (Number.isFinite(parsed) && ctrl.numInput.value.trim() !== '' && ctrl.numInput.value.trim() !== '-') {
+        applyManualAffectVal(key, parsed, true);
+      }
+    });
+    for (const { btn, delta } of ctrl.stepBtns) {
+      btn.addEventListener('click', () => {
+        const cur =
+          key === 'inhibition' && draftCharState.affect.inhibitionOverride !== null
+            ? draftCharState.affect.inhibitionOverride
+            : draftCharState.affect[key];
+        applyManualAffectVal(key, cur + delta, true);
+      });
+    }
+    ctrl.lockBtn.addEventListener('click', async () => {
+      if (!selectedCharKey) return;
+      const locks = draftCharState.manualLocks || { characterLocked: false, lockedAffectKeys: [] };
+      const curLocked =
+        locks.lockedAffectKeys.includes(key) ||
+        (key === 'inhibition' && draftCharState.affect.inhibitionOverride !== null);
+      await controller.toggleAffectKeyLock(selectedCharKey, key, !curLocked);
+      await refreshHud();
     });
   }
 
@@ -995,14 +1212,41 @@ export function mountFloatingHud(controller) {
     await refreshHud();
   });
 
-  // 7 维性格与人设锚点
+  // 7 维性格与 5 维情绪基准线手动调节
+  const applyManualTraitVal = (k, rawVal, debounceSave = true) => {
+    const clamped = round1(clamp(rawVal, 0, 100, draftCharState.traits[k]));
+    traitControls[k].input.value = String(Math.round(clamped));
+    if (document.activeElement !== traitControls[k].numInput) {
+      traitControls[k].numInput.value = fmtScore(clamped);
+    }
+    mutateSelectedCharacter((draft) => {
+      draft.traits[k] = clamped;
+    }, debounceSave);
+  };
+
   for (const k of TRAIT_KEYS) {
-    traitControls[k].input.addEventListener('input', () => {
-      const v = Number(traitControls[k].input.value);
-      traitControls[k].scoreEl.textContent = fmtScore(v);
+    const tc = traitControls[k];
+    tc.input.addEventListener('input', () => {
+      applyManualTraitVal(k, Number(tc.input.value), true);
+    });
+    tc.numInput.addEventListener('change', () => {
+      applyManualTraitVal(k, Number(tc.numInput.value), false);
+    });
+    for (const { btn, delta } of tc.stepBtns) {
+      btn.addEventListener('click', () => {
+        applyManualTraitVal(k, draftCharState.traits[k] + delta, true);
+      });
+    }
+  }
+
+  for (const b of BASELINE_SPECS) {
+    const bInp = baselineInputs[b.key];
+    bInp.addEventListener('change', () => {
+      const v = round1(clamp(Number(bInp.value), b.min, b.max, draftCharState.profile.baselines[b.key]));
+      bInp.value = fmtScore(v);
       mutateSelectedCharacter((draft) => {
-        draft.traits[k] = round1(v);
-      }, true);
+        draft.profile.baselines[b.key] = v;
+      }, false);
     });
   }
   const splitList = (s) => s.split(/[,，、;；]+/).map((x) => x.trim()).filter(Boolean);

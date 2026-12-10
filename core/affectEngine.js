@@ -72,12 +72,23 @@ export function isHourInLateNight(hour, sleepSchedule = {}) {
  * @param {Date|number|string} [currentDate]
  * @returns {{inhibition: number, isLateNight: boolean, hour: number, sleepWindow: string, breakdown: {baseGuard: number, circadianDiscount: number, fatigueDiscount: number, vulnerabilityDiscount: number, arousalDiscount: number, angerBreakDiscount: number, shameBoost: number, isOverridden: boolean}}}
  */
+/** @param {CharacterPulseState} state @returns {{allLocked: boolean, keys: Set<string>}} */
+function getManualLockInfo(state) {
+  const locks = state?.manualLocks;
+  if (!locks) return { allLocked: false, keys: new Set() };
+  return {
+    allLocked: locks.characterLocked === true,
+    keys: new Set(Array.isArray(locks.lockedAffectKeys) ? locks.lockedAffectKeys : []),
+  };
+}
+
 export function computeInhibition(state, currentDate = new Date()) {
   const date = currentDate instanceof Date ? currentDate : new Date(currentDate);
   const hour = date.getHours();
   const { isLateNight, isTwilight, windowLabel } = isHourInLateNight(hour, state.profile.sleepSchedule);
   const { traits, affect } = state;
   const { energy, vulnerability, arousal, anger, shame, inhibitionOverride } = affect;
+  const lockInfo = getManualLockInfo(state);
   const baseGuard = 42 + 0.34 * traits.guard + 0.16 * (100 - traits.warmth);
   const circadianDiscount = isLateNight ? 22 : isTwilight ? 6 : 0;
   const fatigueDiscount = 16 * Math.max(0, (45 - energy) / 45);
@@ -85,12 +96,13 @@ export function computeInhibition(state, currentDate = new Date()) {
   const arousalDiscount = 18 * Math.max(0, (arousal - 40) / 60);
   const angerBreakDiscount = 28 * Math.max(0, (anger - 45) / 55);
   const shameBoost = 0.08 * shame;
-  const isOverridden = inhibitionOverride != null;
+  const isOverridden = inhibitionOverride != null || lockInfo.keys.has('inhibition');
   const computed = baseGuard - circadianDiscount - fatigueDiscount - vulnerabilityDiscount
     - arousalDiscount - angerBreakDiscount + shameBoost;
+  const lockedInhibValue = inhibitionOverride != null ? inhibitionOverride : round1(clamp(affect.inhibition, 5, 98));
 
   return {
-    inhibition: isOverridden ? inhibitionOverride : round1(clamp(computed, 5, 98)),
+    inhibition: isOverridden ? lockedInhibValue : round1(clamp(computed, 5, 98)),
     isLateNight,
     hour,
     sleepWindow: windowLabel,
@@ -190,6 +202,13 @@ export function applyTemporalEvolution(state, nowMs) {
   const affect = { ...before };
   const nextState = { ...state, affect, meta: { ...meta } };
   const elapsedHours = Math.max(0, (nowMs - meta.lastInteractionAt) / HOUR_MS);
+  const lockInfo = getManualLockInfo(state);
+
+  if (lockInfo.allLocked) {
+    affect.inhibition = computeInhibition(nextState, nowMs).inhibition;
+    return { state: nextState, elapsedHours, deltas: measureDeltas(before, affect) };
+  }
+
   const checkpointHours = (meta.updatedAt - meta.lastInteractionAt) / HOUR_MS;
   const alreadyAdvanced = checkpointHours > 0.02 && meta.updatedAt !== meta.bootstrappedAt
     && round1(checkpointHours) === meta.lastSeparationHours;
@@ -204,10 +223,11 @@ export function applyTemporalEvolution(state, nowMs) {
       energy: [baselines.energy, 8], anger: [0, angerTau], grievance: [0, 36],
     };
     for (const [key, [baseline, tau]] of Object.entries(decay)) {
+      if (lockInfo.keys.has(key)) continue;
       setAffect(affect, key, baseline + (before[key] - baseline) * Math.exp(-advancedHours / tau));
     }
 
-    if (elapsedHours >= 0.5 && affect.intimacy >= 16) {
+    if (!lockInfo.keys.has('longing') && elapsedHours >= 0.5 && affect.intimacy >= 16) {
       const previousHours = elapsedHours - advancedHours;
       const priorGrowth = previousHours >= 0.5 ? -Math.expm1(-previousHours / 18) : 0;
       const growth = -Math.expm1(-elapsedHours / 18) - priorGrowth;
@@ -222,7 +242,9 @@ export function applyTemporalEvolution(state, nowMs) {
     }
 
     nextState.meta.updatedAt = nowMs;
-    nextState.meta.reunionPending = elapsedHours >= 6 && affect.longing >= 35;
+    if (!lockInfo.keys.has('longing')) {
+      nextState.meta.reunionPending = elapsedHours >= 6 && affect.longing >= 35;
+    }
     nextState.meta.lastSeparationHours = round1(elapsedHours);
   }
 
@@ -245,6 +267,28 @@ export function applyAffectTurn(state, rawDeltas, options = {}) {
   const { traits, affect: before } = state;
   const affect = { ...before };
   const deltas = rawDeltas ?? {};
+  const lockInfo = getManualLockInfo(state);
+  const enforceLocks = source !== 'manual';
+
+  if (enforceLocks && lockInfo.allLocked) {
+    const lockedState = {
+      ...state,
+      affect,
+      relationshipStage: deriveRelationshipStage(affect.intimacy),
+      meta: {
+        ...state.meta,
+        updatedAt: nowMs,
+        lastInteractionAt: nowMs,
+        turnCount: state.meta.turnCount + Number(source === 'ai' || source === 'local'),
+      },
+    };
+    affect.inhibition = computeInhibition(lockedState, nowMs).inhibition;
+    return {
+      state: lockedState,
+      appliedDeltas: measureDeltas(before, affect),
+      dominant: computeDominantEmotion(lockedState),
+    };
+  }
 
   for (const [key, cap] of Object.entries(PER_TURN_CAPS)) {
     const minStep = key === 'intimacy' ? -4 : key === 'longing' ? -38 : -cap;
@@ -275,6 +319,14 @@ export function applyAffectTurn(state, rawDeltas, options = {}) {
   if (reunion) {
     const release = affect.valence >= before.valence ? 0.52 : 0.35;
     setAffect(affect, 'longing', affect.longing * (1 - release));
+  }
+
+  if (enforceLocks && lockInfo.keys.size > 0) {
+    for (const lockedKey of lockInfo.keys) {
+      if (lockedKey !== 'inhibition' && Object.prototype.hasOwnProperty.call(before, lockedKey)) {
+        affect[lockedKey] = before[lockedKey];
+      }
+    }
   }
 
   const nextState = {

@@ -323,7 +323,108 @@
   border: 1px solid rgba(148, 163, 184, 0.14);
   display: flex;
   flex-direction: column;
+  gap: 6px;
+  transition: border-color 0.16s ease, background 0.16s ease;
+}
+
+.hp-slider-card-locked {
+  border-color: rgba(251, 191, 36, 0.68);
+  background: linear-gradient(135deg, rgba(15, 23, 42, 0.72), rgba(120, 53, 15, 0.24));
+}
+
+.hp-manual-bar {
+  padding: 10px 12px;
+  border-radius: 12px;
+  background: linear-gradient(135deg, rgba(30, 41, 59, 0.78), rgba(49, 46, 129, 0.42));
+  border: 1px solid rgba(167, 139, 250, 0.36);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.hp-manual-bar-locked {
+  background: linear-gradient(135deg, rgba(69, 26, 3, 0.56), rgba(120, 53, 15, 0.36));
+  border-color: rgba(251, 191, 36, 0.75);
+}
+
+.hp-manual-stepper {
+  display: flex;
+  align-items: center;
   gap: 5px;
+  width: 100%;
+  min-width: 0;
+}
+
+.hp-manual-stepper .hp-range {
+  flex: 1 1 auto;
+  min-width: 60px;
+}
+
+.hp-step-btn {
+  min-width: 32px;
+  min-height: 32px;
+  padding: 0 5px;
+  border-radius: 8px;
+  border: 1px solid rgba(148, 163, 184, 0.26);
+  background: rgba(30, 41, 59, 0.85);
+  color: #e2e8f0;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 11px;
+  font-weight: 700;
+  cursor: pointer;
+  flex-shrink: 0;
+  transition: all 0.15s ease;
+}
+
+.hp-step-btn:hover {
+  border-color: rgba(167, 139, 250, 0.75);
+  background: rgba(51, 65, 85, 0.95);
+  color: #ffffff;
+}
+
+.hp-num-input {
+  width: 60px;
+  min-height: 28px;
+  padding: 2px 6px;
+  border-radius: 7px;
+  border: 1px solid rgba(148, 163, 184, 0.32);
+  background: rgba(9, 13, 24, 0.88);
+  color: #f8fafc;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 12px;
+  font-weight: 700;
+  text-align: right;
+}
+
+.hp-num-input:focus {
+  outline: none;
+  border-color: rgba(196, 181, 253, 0.9);
+  box-shadow: 0 0 0 2px rgba(139, 92, 246, 0.25);
+}
+
+.hp-lock-btn {
+  min-height: 26px;
+  padding: 2px 7px;
+  border-radius: 999px;
+  border: 1px solid rgba(148, 163, 184, 0.28);
+  background: rgba(15, 23, 42, 0.72);
+  color: #94a3b8;
+  font-size: 11px;
+  font-weight: 700;
+  cursor: pointer;
+  transition: all 0.15s ease;
+  white-space: nowrap;
+}
+
+.hp-lock-btn:hover {
+  border-color: rgba(251, 191, 36, 0.65);
+  color: #fde68a;
+}
+
+.hp-lock-btn-active {
+  border-color: rgba(251, 191, 36, 0.88);
+  background: rgba(245, 158, 11, 0.24);
+  color: #fde68a;
 }
 
 .hp-slider-head {

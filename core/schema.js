@@ -363,6 +363,30 @@ export function normalizeProfile(raw) {
 }
 
 /**
+ * 归一化手动锁定配置（支持整角色纯手动锁定，或单独锁定任意几个情绪维度不被 AI/时间改写）。
+ * @param {unknown} raw
+ */
+export function normalizeManualLocks(raw) {
+  const src = isPlainObject(raw) ? raw : {};
+  const rawKeys = Array.isArray(src.lockedAffectKeys) ? src.lockedAffectKeys : [];
+  const validSet = new Set(AFFECT_KEYS);
+  /** @type {string[]} */
+  const lockedAffectKeys = [];
+  const seen = new Set();
+  for (const item of rawKeys) {
+    if (typeof item !== 'string') continue;
+    const k = item.trim();
+    if (!validSet.has(k) || seen.has(k)) continue;
+    seen.add(k);
+    lockedAffectKeys.push(k);
+  }
+  return {
+    characterLocked: src.characterLocked === true,
+    lockedAffectKeys,
+  };
+}
+
+/**
  * 归一化单条情绪脉搏变动日志。
  * @param {unknown} raw
  * @param {number} fallbackNow
@@ -425,6 +449,7 @@ export function normalizeCharacterState(raw, options = {}) {
   const affect = normalizeAffect(src.affect);
   const traits = normalizeTraits(src.traits);
   const profile = normalizeProfile(src.profile);
+  const manualLocks = normalizeManualLocks(src.manualLocks);
 
   const rawHistory = Array.isArray(src.history) ? src.history : [];
   const history = rawHistory
@@ -463,6 +488,7 @@ export function normalizeCharacterState(raw, options = {}) {
     affect,
     traits,
     profile,
+    manualLocks,
     history,
     meta: {
       createdAt,
