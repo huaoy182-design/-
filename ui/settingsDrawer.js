@@ -1,12 +1,11 @@
 /**
- * @fileoverview HumanPulse v1.2.0 酒馆侧边栏扩展抽屉（#extensions_settings2）：
- * 采用完全自控折叠逻辑（不依赖酒馆 jQuery 延迟绑定，手机端点击 100% 稳定展开），
- * 提供一键打开全屏居中角色弹窗、全局开关、主力 API 自动索引模型名与整库 JSON 备份还原。
+ * @fileoverview PsycheAtlas 酒馆扩展栏自控折叠抽屉（#extensions_settings2）。
+ * 不依赖酒馆 jQuery .inline-drawer-toggle 动态绑定，手机端点击 100% 稳定展开。
  */
 
 import { normalizeSettings } from '../core/schema.js';
 import { getSTExtensionContainer } from '../adapters/stBridge.js';
-import { forceOpenAndResetFloatingHud, mountFloatingHud } from './floatingHud.js';
+import { forceOpenAndResetModal, mountFloatingModal } from './floatingModal.js';
 
 function el(tag, className = '', text = '') {
   const n = document.createElement(tag);
@@ -42,35 +41,30 @@ function bindMobileSafeTap(target, handler) {
   });
 }
 
-/**
- * 幂等挂载酒馆侧栏设置抽屉。
- * @param {Record<string, any>} controller
- */
 export function mountSettingsDrawer(controller) {
   if (typeof document === 'undefined' || !controller) return false;
-  mountFloatingHud(controller);
+  mountFloatingModal(controller);
 
-  if (document.getElementById('humanpulse-settings-root')) return true;
+  if (document.getElementById('psycheatlas-settings-root')) return true;
   const container = getSTExtensionContainer();
   if (!container) return false;
 
-  const root = el('div', 'hp-root');
-  root.id = 'humanpulse-settings-root';
+  const root = el('div', 'pa-root');
+  root.id = 'psycheatlas-settings-root';
 
-  // 自控折叠容器（不依赖酒馆 .inline-drawer-toggle 动态绑定，杜绝手机端打不开抽屉）
-  const drawer = el('div', 'hp-ext-drawer');
-  const header = el('div', 'hp-ext-header');
-  const titleWrap = el('div', 'hp-brand-wrap');
-  titleWrap.appendChild(el('b', '', '💓 HumanPulse 心脉 · 动态情绪引擎'));
-  titleWrap.appendChild(el('span', 'hp-ver-pill', 'v1.2.0'));
-  const chevron = el('span', 'hp-mono', '▾');
+  const drawer = el('div', 'pa-ext-drawer');
+  const header = el('div', 'pa-ext-header');
+  const titleWrap = el('div', 'pa-brand-wrap');
+  titleWrap.appendChild(el('b', '', '🧠 PsycheAtlas 心象图谱 · 五层心理学引擎'));
+  titleWrap.appendChild(el('span', 'pa-ver-pill', 'v1.0.0'));
+  const chevron = el('span', 'pa-mono', '▾');
   header.appendChild(titleWrap);
   header.appendChild(chevron);
 
-  const content = el('div', 'hp-ext-body');
+  const content = el('div', 'pa-ext-body');
   let expanded = true;
   const syncExpand = () => {
-    content.classList.toggle('hp-hidden', !expanded);
+    content.classList.toggle('pa-hidden', !expanded);
     chevron.textContent = expanded ? '▾' : '▸';
   };
   syncExpand();
@@ -79,91 +73,86 @@ export function mountSettingsDrawer(controller) {
     syncExpand();
   });
 
-  // 1. 顶部快捷弹出与总开关卡
-  const topCard = el('div', 'hp-card');
-  const btnOpenHud = /** @type {HTMLButtonElement} */ (
-    el('button', 'hp-btn hp-btn-primary hp-btn-full', '🚀 打开心脉角色弹窗（查看/录入角色与调整属性）')
+  const topCard = el('div', 'pa-card');
+  const btnOpenModal = /** @type {HTMLButtonElement} */ (
+    el('button', 'pa-btn pa-btn-primary pa-btn-full', '🚀 打开心象图谱角色弹窗（录入角色 / 查看五层画像）')
   );
-  btnOpenHud.type = 'button';
-  topCard.appendChild(btnOpenHud);
+  btnOpenModal.type = 'button';
+  topCard.appendChild(btnOpenModal);
 
-  const makeSwitch = (labelText) => {
-    const lbl = el('label', 'hp-switch');
+  const makeSwitch = (text) => {
+    const lbl = el('label', 'pa-switch');
     const chk = /** @type {HTMLInputElement} */ (el('input'));
     chk.type = 'checkbox';
     lbl.appendChild(chk);
-    lbl.appendChild(el('span', '', labelText));
+    lbl.appendChild(el('span', '', text));
     return { lbl, chk };
   };
-  const swMaster = makeSwitch('启用 HumanPulse 引擎');
-  const swFloat = makeSwitch('显示屏幕悬浮情绪胶囊按钮');
-  const swAuto = makeSwitch('每轮对话后 AI 自动为在场已录入角色调节参数');
-  const swAutoBoot = makeSwitch('新角色在对话出现时自动录入并读取世界书');
-  topCard.appendChild(swMaster.lbl);
-  topCard.appendChild(swFloat.lbl);
-  topCard.appendChild(swAuto.lbl);
-  topCard.appendChild(swAutoBoot.lbl);
+  const swEnabled = makeSwitch('启用 PsycheAtlas 五层心理导演注入');
+  const swHud = makeSwitch('显示屏幕悬浮心象胶囊按钮');
+  const swAutoEval = makeSwitch('每轮对话后 AI 自动评估事件线索与 LOTS 证据');
+  const swAutoEnroll = makeSwitch('新角色在对话中出现时自动录入并抽取五层画像');
+  topCard.appendChild(swEnabled.lbl);
+  topCard.appendChild(swHud.lbl);
+  topCard.appendChild(swAutoEval.lbl);
+  topCard.appendChild(swAutoEnroll.lbl);
 
-  const statusLine = el('div', 'hp-status-banner', 'HumanPulse 已就绪（初始角色面板为空，点击上方按钮录入角色）');
+  const statusLine = el('div', 'pa-status-banner', 'PsycheAtlas 已就绪（初始角色名录为空）');
   topCard.appendChild(statusLine);
   content.appendChild(topCard);
 
-  // 2. 主力 API 配置卡（支持 /models 自动索引）
-  const apiCard = el('div', 'hp-card');
-  apiCard.appendChild(el('div', 'hp-section-title', '🔌 主力情绪推理 API（支持自动索引模型名）'));
-
+  const apiCard = el('div', 'pa-card');
+  apiCard.appendChild(el('div', 'pa-section-title', '🔌 主力心理学推理 API（支持 /models 自动索引）'));
   const makeField = (labelText, ph, type = 'text') => {
-    const f = el('div', 'hp-field');
-    f.appendChild(el('label', 'hp-label', labelText));
-    const inp = /** @type {HTMLInputElement} */ (el('input', 'hp-input'));
+    const f = el('div', 'pa-field');
+    f.appendChild(el('label', 'pa-label', labelText));
+    const inp = /** @type {HTMLInputElement} */ (el('input', 'pa-input'));
     inp.type = type;
     inp.placeholder = ph;
     f.appendChild(inp);
     return { f, inp };
   };
-
-  const fUrl = makeField('Base URL（需含 /v1）', 'https://api.openai.com/v1');
+  const fUrl = makeField('Base URL（末尾含 /v1）', 'https://api.openai.com/v1');
   const fKey = makeField('API Key', 'sk-...', 'password');
   apiCard.appendChild(fUrl.f);
   apiCard.appendChild(fKey.f);
 
   const btnIndex = /** @type {HTMLButtonElement} */ (
-    el('button', 'hp-btn hp-btn-primary hp-btn-full', '🔍 自动索引可用模型名 (/models)')
+    el('button', 'pa-btn pa-btn-primary pa-btn-full', '🔍 自动索引可用模型名 (/models)')
   );
   btnIndex.type = 'button';
-  const probeMsg = el('div', 'hp-status-banner hp-hidden', '');
+  const probeMsg = el('div', 'pa-status-banner pa-hidden', '');
   apiCard.appendChild(btnIndex);
   apiCard.appendChild(probeMsg);
 
-  const selWrap = el('div', 'hp-field');
-  selWrap.appendChild(el('label', 'hp-label', '已索引模型列表（点选自动填入）'));
-  const selModel = /** @type {HTMLSelectElement} */ (el('select', 'hp-select'));
-  selModel.appendChild(el('option', '', '-- 点击上方按钮索引可用模型 --'));
+  const selWrap = el('div', 'pa-field');
+  selWrap.appendChild(el('label', 'pa-label', '已索引模型列表（点选填入）'));
+  const selModel = /** @type {HTMLSelectElement} */ (el('select', 'pa-select'));
+  selModel.appendChild(el('option', '', '-- 点击上方按钮自动索引模型 --'));
   selWrap.appendChild(selModel);
   apiCard.appendChild(selWrap);
 
-  const fModel = makeField('模型名称（支持点选或手填）', '例如：gemini-2.5-flash / deepseek-chat');
+  const fModel = makeField('模型名称（点选或手填）', '例如：gemini-2.5-flash / deepseek-chat');
   apiCard.appendChild(fModel.f);
 
-  const apiBtns = el('div', 'hp-btn-grid');
-  const btnSave = /** @type {HTMLButtonElement} */ (el('button', 'hp-btn hp-btn-primary', '💾 保存设置'));
+  const apiBtns = el('div', 'pa-btn-grid');
+  const btnSave = /** @type {HTMLButtonElement} */ (el('button', 'pa-btn pa-btn-primary', '💾 保存配置'));
   btnSave.type = 'button';
-  const btnProbe = /** @type {HTMLButtonElement} */ (el('button', 'hp-btn', '⚡ 测试连通性'));
+  const btnProbe = /** @type {HTMLButtonElement} */ (el('button', 'pa-btn', '⚡ 测试连通性'));
   btnProbe.type = 'button';
   apiBtns.appendChild(btnSave);
   apiBtns.appendChild(btnProbe);
   apiCard.appendChild(apiBtns);
   content.appendChild(apiCard);
 
-  // 3. 备份与还原卡
-  const backupCard = el('div', 'hp-card');
-  backupCard.appendChild(el('div', 'hp-section-title', '📦 全角色情绪档案备份与还原'));
-  const backupBtns = el('div', 'hp-btn-grid');
-  const btnExport = /** @type {HTMLButtonElement} */ (el('button', 'hp-btn', '导出整库 JSON'));
+  const backupCard = el('div', 'pa-card');
+  backupCard.appendChild(el('div', 'pa-section-title', '📦 全角色五层档案 JSON 备份与还原'));
+  const backupBtns = el('div', 'pa-btn-grid');
+  const btnExport = /** @type {HTMLButtonElement} */ (el('button', 'pa-btn', '导出整库 JSON'));
   btnExport.type = 'button';
-  const btnImport = /** @type {HTMLButtonElement} */ (el('button', 'hp-btn', '导入整库 JSON'));
+  const btnImport = /** @type {HTMLButtonElement} */ (el('button', 'pa-btn', '导入整库 JSON'));
   btnImport.type = 'button';
-  const fileInput = /** @type {HTMLInputElement} */ (el('input', 'hp-hidden'));
+  const fileInput = /** @type {HTMLInputElement} */ (el('input', 'pa-hidden'));
   fileInput.type = 'file';
   fileInput.accept = '.json,application/json';
   backupBtns.appendChild(btnExport);
@@ -177,52 +166,52 @@ export function mountSettingsDrawer(controller) {
   root.appendChild(drawer);
   container.appendChild(root);
 
-  const persistFromDrawer = async () => {
+  const persist = async () => {
     const next = normalizeSettings(controller.getRuntimeSnapshot().settings);
-    next.enabled = Boolean(swMaster.chk.checked);
-    next.showFloatingHud = Boolean(swFloat.chk.checked);
-    next.autoTuneOnMessage = Boolean(swAuto.chk.checked);
-    next.autoBootstrapFromWorldInfo = Boolean(swAutoBoot.chk.checked);
+    next.enabled = Boolean(swEnabled.chk.checked);
+    next.showFloatingHud = Boolean(swHud.chk.checked);
+    next.autoEvaluateOnMessage = Boolean(swAutoEval.chk.checked);
+    next.autoEnrollOnChat = Boolean(swAutoEnroll.chk.checked);
     next.api.baseUrl = fUrl.inp.value.trim();
     next.api.apiKey = fKey.inp.value.trim();
     next.api.model = fModel.inp.value.trim();
     await controller.updateSettings(next);
   };
 
-  for (const c of [swMaster.chk, swFloat.chk, swAuto.chk, swAutoBoot.chk]) {
-    c.addEventListener('change', () => persistFromDrawer());
+  for (const c of [swEnabled.chk, swHud.chk, swAutoEval.chk, swAutoEnroll.chk]) {
+    c.addEventListener('change', () => persist());
   }
 
-  bindMobileSafeTap(btnOpenHud, async () => {
-    swFloat.chk.checked = true;
-    await persistFromDrawer();
-    mountFloatingHud(controller);
-    await forceOpenAndResetFloatingHud();
+  bindMobileSafeTap(btnOpenModal, async () => {
+    swHud.chk.checked = true;
+    await persist();
+    mountFloatingModal(controller);
+    await forceOpenAndResetModal();
   });
 
   bindMobileSafeTap(btnSave, async () => {
-    await persistFromDrawer();
-    probeMsg.className = 'hp-status-banner hp-status-ok';
+    await persist();
+    probeMsg.className = 'pa-status-banner pa-status-ok';
     probeMsg.textContent = '配置已保存';
   });
 
   bindMobileSafeTap(btnIndex, async () => {
-    await persistFromDrawer();
+    await persist();
     btnIndex.disabled = true;
-    probeMsg.className = 'hp-status-banner';
+    probeMsg.className = 'pa-status-banner';
     probeMsg.textContent = '正在索引可用模型…';
     try {
       const res = await controller.indexApiModels();
-      probeMsg.className = `hp-status-banner ${res.ok ? 'hp-status-ok' : 'hp-status-err'}`;
+      probeMsg.className = `pa-status-banner ${res.ok ? 'pa-status-ok' : 'pa-status-err'}`;
       probeMsg.textContent = res.message;
       if (res.ok && res.models.length > 0) {
         clear(selModel);
         selModel.appendChild(el('option', '', `-- 共 ${res.models.length} 个可用模型 --`));
         for (const m of res.models) {
-          const o = document.createElement('option');
-          o.value = m;
-          o.textContent = m;
-          selModel.appendChild(o);
+          const opt = document.createElement('option');
+          opt.value = m;
+          opt.textContent = m;
+          selModel.appendChild(opt);
         }
       }
     } finally {
@@ -233,17 +222,17 @@ export function mountSettingsDrawer(controller) {
   selModel.addEventListener('change', async () => {
     if (!selModel.value) return;
     fModel.inp.value = selModel.value;
-    await persistFromDrawer();
+    await persist();
   });
 
   bindMobileSafeTap(btnProbe, async () => {
-    await persistFromDrawer();
+    await persist();
     btnProbe.disabled = true;
-    probeMsg.className = 'hp-status-banner';
+    probeMsg.className = 'pa-status-banner';
     probeMsg.textContent = '正在测试连接…';
     try {
       const res = await controller.probeApiConnection();
-      probeMsg.className = `hp-status-banner ${res.ok ? 'hp-status-ok' : 'hp-status-err'}`;
+      probeMsg.className = `pa-status-banner ${res.ok ? 'pa-status-ok' : 'pa-status-err'}`;
       probeMsg.textContent = res.message;
     } finally {
       btnProbe.disabled = false;
@@ -256,7 +245,7 @@ export function mountSettingsDrawer(controller) {
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
     a.href = url;
-    a.download = `humanpulse_backup_${Date.now()}.json`;
+    a.download = `psycheatlas_backup_${Date.now()}.json`;
     document.body.appendChild(a);
     a.click();
     a.remove();
@@ -272,21 +261,21 @@ export function mountSettingsDrawer(controller) {
     if (!f) return;
     const text = await f.text();
     const res = await controller.importBackupJson(text);
-    probeMsg.className = `hp-status-banner ${res.ok ? 'hp-status-ok' : 'hp-status-err'}`;
+    probeMsg.className = `pa-status-banner ${res.ok ? 'pa-status-ok' : 'pa-status-err'}`;
     probeMsg.textContent = res.ok ? `成功导入 ${res.count} 个角色档案` : `导入失败：${res.error}`;
   });
 
   const syncDrawer = (snap) => {
     const s = normalizeSettings(snap.settings);
-    swMaster.chk.checked = s.enabled !== false;
-    swFloat.chk.checked = s.showFloatingHud !== false;
-    swAuto.chk.checked = s.autoTuneOnMessage !== false;
-    swAutoBoot.chk.checked = s.autoBootstrapFromWorldInfo !== false;
+    swEnabled.chk.checked = s.enabled !== false;
+    swHud.chk.checked = s.showFloatingHud !== false;
+    swAutoEval.chk.checked = s.autoEvaluateOnMessage !== false;
+    swAutoEnroll.chk.checked = s.autoEnrollOnChat !== false;
     if (document.activeElement !== fUrl.inp) fUrl.inp.value = s.api.baseUrl || '';
     if (document.activeElement !== fKey.inp) fKey.inp.value = s.api.apiKey || '';
     if (document.activeElement !== fModel.inp) fModel.inp.value = s.api.model || '';
-    statusLine.textContent = snap.statusMessage || 'HumanPulse 已就绪';
-    statusLine.classList.toggle('hp-status-err', Boolean(snap.lastError));
+    statusLine.textContent = snap.statusMessage || 'PsycheAtlas 已就绪';
+    statusLine.classList.toggle('pa-status-err', Boolean(snap.lastError));
   };
 
   controller.subscribe(syncDrawer);

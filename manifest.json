@@ -1,11 +1,12 @@
 {
-  "display_name": "HumanPulse 心脉 · 类人动态情绪与表达引擎",
+  "display_name": "PsycheAtlas 心象图谱 · 五层心理学人格与叙事引擎",
   "loading_order": 12,
   "requires": [],
   "optional": [],
   "js": "boot.js",
   "css": "style.css",
-  "author": "HumanPulse Team",
-  "version": "1.2.0",
-  "generate_interceptor": "humanPulseIntercept"
+  "author": "huaoy182-design",
+  "version": "1.0.0",
+  "homePage": "https://github.com/huaoy182-design/-",
+  "generate_interceptor": "psycheAtlasIntercept"
 }

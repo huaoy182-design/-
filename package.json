@@ -1,9 +1,8 @@
 {
-  "name": "humanpulse-st-extension",
+  "name": "psyche-atlas",
   "version": "1.0.0",
-  "private": true,
+  "description": "Zero-build SillyTavern extension implementing the 5-layer empirical & clinical psychology personality framework (rRST, Rothbart, HEXACO-24, CAPS, Beck/Young, SDT, McClelland, Schwartz, Attachment, IPC, Gross, Vaillant, McAdams Narrative Identity, Bronfenbrenner, 5P, LOTS).",
   "type": "module",
-  "description": "HumanPulse 心脉 — 类人12维动态情绪力学、思念演化与具身表达导演引擎（SillyTavern 纯前端零构建扩展）",
   "scripts": {
     "test": "vitest run"
   },

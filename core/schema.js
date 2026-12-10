@@ -1,429 +1,601 @@
 /**
- * @fileoverview HumanPulse（心脉）单一真相数据模型、12 维情绪契约、枚举与全防御归一化器。
+ * @fileoverview PsycheAtlas（心象图谱）五层现代实证心理学人格 + LOTS 四源交叉验证单一真相数据契约。
  *
- * 架构红线：
- * - 纯原生 ES6 Module，零浏览器宿主与外部平台耦合、零第三方依赖。
- * - 所有数值均以直观的「点数制」（0~100 或 -100~+100，保留 1 位小数精度）存储与计算，
- *   确保每 1 点的增减在状态、UI 仪表盘与具身表达导演指令中精确一致。
+ * 三类字段严格分治原则：
+ * - [A] 严格连续数值变量：用于先天神经阈值（rRST+Rothbart）、跨情境特质基线（HEXACO 6域+24分面）、
+ *       实时需求与情绪状态（SDT 独立满足/受挫、依恋、IPC、Schwartz 两轴、Valence/Arousal/Energy/Tension）、
+ *       场景阻力/支持与 LOTS 自他偏差 D = S - O。
+ * - [B] 半结构化混合对象：CAPS If-Then 规则（含迟滞阈值与冷却）、Beck/Young 18 类图式（原句+激活度）、
+ *       McClelland 内隐动机、Gross 五阶段、Vaillant 四级离散防御、5P 因果条目。
+ * - [C] 严格定性文字叙事锚点：McAdams 核场景正文与自传推理、刺激意义、生态规则、多源证据原话。
+ *
+ * 架构红线：纯原生 ES6 Module，零外部宿主耦合、零第三方依赖。
  */
 
-export const PULSE_SCHEMA_VERSION = 1;
+export const ATLAS_SCHEMA_VERSION = 1;
 
-/**
- * 12 维核心情绪与关系张力参数元数据表。
- * @readonly
- */
-export const AFFECT_SPECS = Object.freeze({
-  valence: Object.freeze({
-    key: 'valence',
-    label: '愉悦度',
-    en: 'Valence',
-    min: -100,
-    max: 100,
-    defaultVal: 0,
-    color: '#fbbf24',
-    icon: '☀️',
-    desc: '情绪冷暖底色（-100 极寒绝望 ~ 0 平和 ~ +100 雀跃欣喜）',
-  }),
-  arousal: Object.freeze({
-    key: 'arousal',
-    label: '上头/唤醒',
-    en: 'Arousal',
-    min: 0,
-    max: 100,
-    defaultVal: 28,
-    color: '#fb7185',
-    icon: '⚡',
-    desc: '神经激活强度（0 平静如水 ~ 100 呼吸急促心跳失控）',
-  }),
-  energy: Object.freeze({
-    key: 'energy',
-    label: '精力电量',
-    en: 'Energy',
-    min: 0,
-    max: 100,
-    defaultVal: 78,
-    color: '#38bdf8',
-    icon: '🔋',
-    desc: '心理与生理电量（<=14 极度疲惫迷糊卸防 ~ 100 精神充沛）',
-  }),
-  longing: Object.freeze({
-    key: 'longing',
-    label: '思念值',
-    en: 'Longing',
-    min: 0,
-    max: 100,
-    defaultVal: 5,
-    color: '#a78bfa',
-    icon: '💜',
-    desc: '随分离时长与依恋累积，重逢时爆发粘人、紧盯或幽怨试探',
-  }),
-  intimacy: Object.freeze({
-    key: 'intimacy',
-    label: '亲密度',
-    en: 'Intimacy',
-    min: 0,
-    max: 100,
-    defaultVal: 12,
-    color: '#f472b6',
-    icon: '💞',
-    desc: '长期积累的关系深度，决定允许靠近的距离及思念/醋意乘数',
-  }),
-  trust: Object.freeze({
-    key: 'trust',
-    label: '安全感/信任',
-    en: 'Trust',
+/** 第 1 层：rRST + Rothbart 生物与气质连续维度元数据 */
+export const TEMPERAMENT_SPECS = Object.freeze({
+  bas: Object.freeze({ key: 'bas', label: 'BAS 奖赏趋近', min: 0, max: 100, defaultVal: 50, low: '奖赏钝感/低动力', high: '高奖赏驱动/冲动趋近', color: '#fbbf24' }),
+  fffs: Object.freeze({ key: 'fffs', label: 'FFFS 威胁回避', min: 0, max: 100, defaultVal: 50, low: '低威胁戒备', high: '强战逃僵直/即时防卫', color: '#f43f5e' }),
+  bis: Object.freeze({ key: 'bis', label: 'BIS 冲突警觉', min: 0, max: 100, defaultVal: 50, low: '少犹豫反刍', high: '高目标冲突焦虑/反复权衡', color: '#a78bfa' }),
+  surgency: Object.freeze({ key: 'surgency', label: '积极情绪活跃', min: 0, max: 100, defaultVal: 50, low: '低唤起安静', high: '高活跃易兴奋', color: '#34d399' }),
+  negativeAffectivity: Object.freeze({ key: 'negativeAffectivity', label: '负性情感反应', min: 0, max: 100, defaultVal: 50, low: '负向反应平缓', high: '负向刺激敏感波动大', color: '#fb7185' }),
+  effortfulControl: Object.freeze({ key: 'effortfulControl', label: '努力控制(刹车)', min: 0, max: 100, defaultVal: 50, low: '冲动难自控', high: '强注意转移与冲动抑制', color: '#38bdf8' }),
+});
+export const TEMPERAMENT_KEYS = Object.freeze(Object.keys(TEMPERAMENT_SPECS));
+
+/** 第 2 层：HEXACO 六因素与 24 细分侧面元数据 */
+export const HEXACO_SPECS = Object.freeze({
+  honestyHumility: Object.freeze({
+    key: 'honestyHumility',
+    label: 'H 诚实-谦逊',
     min: 0,
     max: 100,
     defaultVal: 50,
+    low: '精于算计/追逐特权',
+    high: '真诚公平/谦逊避贪',
     color: '#34d399',
-    icon: '🛡️',
-    desc: '建难毁易的信任根基（<=14 刺猬多疑试探 ~ >=85 全心托付）',
+    facets: [
+      { key: 'sincerity', label: '真诚度' },
+      { key: 'fairness', label: '公平感' },
+      { key: 'greedAvoidance', label: '避贪婪' },
+      { key: 'modesty', label: '谦逊度' },
+    ],
   }),
-  jealousy: Object.freeze({
-    key: 'jealousy',
-    label: '醋意/占有',
-    en: 'Jealousy',
+  emotionality: Object.freeze({
+    key: 'emotionality',
+    label: 'E 情绪性',
     min: 0,
     max: 100,
-    defaultVal: 0,
-    color: '#f59e0b',
-    icon: '🍋',
-    desc: '排他威胁触发的酸涩与占有欲（阴阳怪气 → 强势圈地追问）',
+    defaultVal: 50,
+    low: '情感疏离/少畏惧',
+    high: '易焦虑感伤/重情感依赖',
+    color: '#f472b6',
+    facets: [
+      { key: 'fearfulness', label: '畏惧感' },
+      { key: 'anxiety', label: '焦虑倾向' },
+      { key: 'dependence', label: '情感依赖' },
+      { key: 'sentimentality', label: '共情感伤' },
+    ],
   }),
-  anger: Object.freeze({
-    key: 'anger',
-    label: '怒气/烦躁',
-    en: 'Anger',
+  extraversion: Object.freeze({
+    key: 'extraversion',
+    label: 'X 外向性',
     min: 0,
     max: 100,
-    defaultVal: 0,
-    color: '#ef4444',
-    icon: '🔥',
-    desc: '向外爆发的攻击性与火气（措辞带刺 → 撕破客套激烈质问）',
+    defaultVal: 50,
+    low: '内敛独处/低社交自信',
+    high: '社交自信/合群有活力',
+    color: '#fbbf24',
+    facets: [
+      { key: 'socialSelfEsteem', label: '社交自尊' },
+      { key: 'socialBoldness', label: '社交胆量' },
+      { key: 'sociability', label: '合群倾向' },
+      { key: 'liveliness', label: '日常活力' },
+    ],
   }),
-  grievance: Object.freeze({
-    key: 'grievance',
-    label: '委屈/积怨',
-    en: 'Grievance',
+  agreeableness: Object.freeze({
+    key: 'agreeableness',
+    label: 'A 宜人性(抗怒)',
     min: 0,
     max: 100,
-    defaultVal: 0,
+    defaultVal: 50,
+    low: '易记仇固执/暴躁挑剔',
+    high: '宽容温和/灵活有耐心',
     color: '#60a5fa',
-    icon: '💧',
-    desc: '向内淤积的心酸与委屈（必须真诚哄劝才消，高值鼻酸哽咽决堤）',
+    facets: [
+      { key: 'forgiveness', label: '宽恕度' },
+      { key: 'gentleness', label: '温和度' },
+      { key: 'flexibility', label: '灵活妥协' },
+      { key: 'patience', label: '耐心抗怒' },
+    ],
   }),
-  shame: Object.freeze({
-    key: 'shame',
-    label: '羞耻/害羞',
-    en: 'Shame',
+  conscientiousness: Object.freeze({
+    key: 'conscientiousness',
+    label: 'C 尽责性',
     min: 0,
     max: 100,
-    defaultVal: 5,
-    color: '#f9a8d4',
-    icon: '🌸',
-    desc: '撩拨或被戳穿心思时的羞怯窘迫（耳尖发烫 → 严重结巴当机）',
-  }),
-  vulnerability: Object.freeze({
-    key: 'vulnerability',
-    label: '脆弱/心软',
-    en: 'Vulnerability',
-    min: 0,
-    max: 100,
-    defaultVal: 15,
-    color: '#c084fc',
-    icon: '🌙',
-    desc: '护甲软化与依赖倾向（深夜或受挫被接住时升高，易吐露心声）',
-  }),
-  inhibition: Object.freeze({
-    key: 'inhibition',
-    label: '理智防线',
-    en: 'Inhibition',
-    min: 5,
-    max: 98,
-    defaultVal: 68,
+    defaultVal: 50,
+    low: '随性拖延/冲动行事',
+    high: '条理勤勉/审慎完美',
     color: '#818cf8',
-    icon: '🔒',
-    desc: '表达抑制门控（越高越克制隐忍，越低越容易失控破防直白流露）',
+    facets: [
+      { key: 'organization', label: '条理性' },
+      { key: 'diligence', label: '勤勉度' },
+      { key: 'perfectionism', label: '完美主义' },
+      { key: 'prudence', label: '审慎克制' },
+    ],
+  }),
+  openness: Object.freeze({
+    key: 'openness',
+    label: 'O 经验开放性',
+    min: 0,
+    max: 100,
+    defaultVal: 50,
+    low: '务实传统/排斥异端',
+    high: '求知审美/创造非传统',
+    color: '#c084fc',
+    facets: [
+      { key: 'aestheticAppreciation', label: '审美敏感' },
+      { key: 'inquisitiveness', label: '求知探索' },
+      { key: 'creativity', label: '创造想象' },
+      { key: 'unconventionality', label: '非传统性' },
+    ],
   }),
 });
-
-export const AFFECT_KEYS = Object.freeze(
-  /** @type {Array<keyof typeof AFFECT_SPECS>} */ (Object.keys(AFFECT_SPECS)),
+export const HEXACO_KEYS = Object.freeze(Object.keys(HEXACO_SPECS));
+export const HEXACO_FACET_KEYS = Object.freeze(
+  HEXACO_KEYS.flatMap((k) => HEXACO_SPECS[k].facets.map((f) => f.key)),
 );
 
-/**
- * 7 维角色性格基底坐标轴（0~100，默认 50）。
- * @readonly
- */
-export const TRAIT_SPECS = Object.freeze({
-  warmth: Object.freeze({ key: 'warmth', label: '温暖热情度', low: '高冷慢热', high: '热情主动', defaultVal: 50 }),
-  reactivity: Object.freeze({ key: 'reactivity', label: '敏感易怒度', low: '钝感沉稳', high: '一点就着', defaultVal: 50 }),
-  dominance: Object.freeze({ key: 'dominance', label: '主导占有欲', low: '顺从温顺', high: '强势占有', defaultVal: 50 }),
-  guard: Object.freeze({ key: 'guard', label: '防备边界感', low: '毫无防备', high: '高墙深锁', defaultVal: 50 }),
-  empathy: Object.freeze({ key: 'empathy', label: '共情心软度', low: '铁石心肠', high: '一哄就软', defaultVal: 50 }),
-  expressiveness: Object.freeze({ key: 'expressiveness', label: '直率外露度', low: '嘴硬傲娇', high: '直球坦诚', defaultVal: 50 }),
-  attachment: Object.freeze({ key: 'attachment', label: '依恋粘人度', low: '独立疏离', high: '极度依恋怕冷落', defaultVal: 50 }),
+/** 第 3 层：实时瞬时情绪与 SDT 独立满足/受挫状态元数据 */
+export const LIVE_STATE_SPECS = Object.freeze({
+  valence: Object.freeze({ key: 'valence', label: '效价 Valence', icon: '☀️', min: -100, max: 100, defaultVal: 0, color: '#fbbf24' }),
+  arousal: Object.freeze({ key: 'arousal', label: '唤醒 Arousal', icon: '⚡', min: 0, max: 100, defaultVal: 28, color: '#fb923c' }),
+  energy: Object.freeze({ key: 'energy', label: '精力 Energy', icon: '🔋', min: 0, max: 100, defaultVal: 78, color: '#34d399' }),
+  tension: Object.freeze({ key: 'tension', label: '内在张力 Tension', icon: '🌀', min: 0, max: 100, defaultVal: 18, color: '#f43f5e' }),
+});
+export const LIVE_STATE_KEYS = Object.freeze(Object.keys(LIVE_STATE_SPECS));
+
+export const SDT_SPECS = Object.freeze({
+  autonomySat: Object.freeze({ key: 'autonomySat', label: '自主·满足', min: 5, max: 95, defaultVal: 55, color: '#34d399' }),
+  autonomyFrust: Object.freeze({ key: 'autonomyFrust', label: '自主·受挫', min: 5, max: 95, defaultVal: 15, color: '#f43f5e' }),
+  competenceSat: Object.freeze({ key: 'competenceSat', label: '胜任·满足', min: 5, max: 95, defaultVal: 55, color: '#38bdf8' }),
+  competenceFrust: Object.freeze({ key: 'competenceFrust', label: '胜任·受挫', min: 5, max: 95, defaultVal: 15, color: '#fb923c' }),
+  relatednessSat: Object.freeze({ key: 'relatednessSat', label: '归属·满足', min: 5, max: 95, defaultVal: 50, color: '#c084fc' }),
+  relatednessFrust: Object.freeze({ key: 'relatednessFrust', label: '归属·受挫', min: 5, max: 95, defaultVal: 15, color: '#f472b6' }),
+});
+export const SDT_KEYS = Object.freeze(Object.keys(SDT_SPECS));
+
+/** Jeffrey Young 18 种早期适应不良图式枚举 */
+export const YOUNG_SCHEMA_TYPES = Object.freeze([
+  '抛弃/不稳定',
+  '不信任/受虐待',
+  '情感剥夺',
+  '缺陷/羞耻',
+  '社会孤立/疏离',
+  '依赖/无能',
+  '易受伤害/灾难感',
+  '缠结/未发展自我',
+  '失败图式',
+  '特权/夸大',
+  '自律不足',
+  '屈从顺应',
+  '自我牺牲',
+  '寻求认可/赞许',
+  '消极/悲观',
+  '情感压抑',
+  '严苛标准/过度挑剔',
+  '惩罚倾向',
+]);
+
+/** Gross 五阶段情绪调节枚举 */
+export const GROSS_STAGES = Object.freeze({
+  situation_selection: '情境选择（主动避开或趋近特定场合）',
+  situation_modification: '情境修正（直接改变话题或现场局势）',
+  attentional_deployment: '注意分配（转移注意力或反复反刍）',
+  cognitive_reappraisal: '认知重评（在情绪成型前重构事件意义）',
+  response_suppression: '表达压抑（情绪已起但强压表情与语气）',
+});
+export const GROSS_STAGE_KEYS = Object.freeze(Object.keys(GROSS_STAGES));
+
+/** Vaillant 四级离散防御机制层级 */
+export const VAILLANT_LEVELS = Object.freeze({
+  mature: '成熟级（升华、幽默、利他、预期、有意识抑制）',
+  neurotic: '神经症级（理智化、压抑、反向形成、置换、解离）',
+  immature: '不成熟级（投射、被动攻击、见诸行动、白日梦幻想）',
+  psychotic: '病理级（妄想性否认、严重扭曲现实）',
+});
+export const VAILLANT_LEVEL_KEYS = Object.freeze(Object.keys(VAILLANT_LEVELS));
+
+/** McAdams 叙事序列基调与主题重心 */
+export const NARRATIVE_TONES = Object.freeze({
+  redemption: '救赎序列（苦难最终催生成长与价值）',
+  contamination: '污染序列（美好事物终被破坏与玷污）',
+  mixed: '混合序列（救赎与污染交织）',
+  unencoded: '尚未编码',
 });
 
-export const TRAIT_KEYS = Object.freeze(
-  /** @type {Array<keyof typeof TRAIT_SPECS>} */ (Object.keys(TRAIT_SPECS)),
-);
-
-/**
- * 关系阶段枚举（按 intimacy 0~100 映射）。
- * @readonly
- */
-export const RELATIONSHIP_STAGES = Object.freeze({
-  STRANGER: 'stranger',       // < 25
-  ACQUAINTANCE: 'acquaintance', // 25 ~ 54.9
-  AMBIGUOUS: 'ambiguous',     // 55 ~ 79.9
-  INTIMATE: 'intimate',       // >= 80
+export const NARRATIVE_THEMES = Object.freeze({
+  agency: '能动性重心（掌控、成就、独立自主）',
+  communion: '联结性重心（爱、归属、对话共情）',
+  dual: '能动与联结并重',
+  unencoded: '尚未编码',
 });
+
+/** LOTS 四类数据源 */
+export const LOTS_SOURCES = Object.freeze({
+  L: 'L-data（客观生活记录/行为轨迹）',
+  O: 'O-data（他人观察视角/外部评价）',
+  T: 'T-data（受控情境/压力下实测反应）',
+  S: 'S-data（角色口头自述/主观自我理解）',
+});
+
+/** 事件线索白名单 */
+export const EVENT_CUE_TYPES = Object.freeze([
+  'reward',
+  'direct_threat',
+  'goal_conflict',
+  'rejection',
+  'intrusion',
+  'autonomy_support',
+  'autonomy_thwart',
+  'competence_support',
+  'competence_thwart',
+  'relatedness_support',
+  'relatedness_thwart',
+  'moral_temptation',
+  'public_criticism',
+  'sincere_repair',
+]);
 
 const FORBIDDEN_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
-let idCounter = 0;
 
-/**
- * 判断普通对象。
- * @param {unknown} v
- * @returns {v is Record<string, any>}
- */
+/** @param {unknown} v @returns {v is Record<string, any>} */
 export function isPlainObject(v) {
-  if (v === null || typeof v !== 'object' || Array.isArray(v)) return false;
-  const proto = Object.getPrototypeOf(v);
-  return proto === Object.prototype || proto === null;
+  return typeof v === 'object' && v !== null && !Array.isArray(v);
 }
 
-/**
- * 安全数值裁剪（防 NaN / Infinity / 布尔值 / 空串 / -0）。
- * @param {unknown} value
- * @param {number} min
- * @param {number} max
- * @param {number} [fallback=min]
- * @returns {number}
- */
+/** @param {unknown} value @param {number} min @param {number} max @param {number} [fallback=min] */
 export function clamp(value, min, max, fallback = min) {
-  const lo = Number.isFinite(min) ? min : 0;
-  const hi = Number.isFinite(max) ? max : 100;
-  const lower = Math.min(lo, hi);
-  const upper = Math.max(lo, hi);
-  const safeFb = Number.isFinite(fallback) ? Math.min(Math.max(fallback, lower), upper) : lower;
-
-  let num = NaN;
-  if (typeof value === 'number') {
-    num = value;
-  } else if (typeof value === 'string') {
-    const trimmed = value.trim();
-    if (trimmed.length > 0) num = Number(trimmed);
-  }
-  if (num === Infinity) return upper;
-  if (num === -Infinity) return lower;
-  if (!Number.isFinite(num)) return Object.is(safeFb, -0) ? 0 : safeFb;
-
-  const clamped = Math.min(Math.max(num, lower), upper);
-  return Object.is(clamped, -0) ? 0 : clamped;
+  const n = typeof value === 'number' ? value : typeof value === 'string' && value.trim() !== '' ? Number(value) : NaN;
+  if (!Number.isFinite(n)) return fallback;
+  return Math.min(max, Math.max(min, n));
 }
 
-/**
- * 保留 1 位小数精度（消除浮点尾数噪声，同时保留每 0.1~1 点微调灵敏度）。
- * @param {number} n
- * @returns {number}
- */
+/** @param {number} n */
 export function round1(n) {
-  if (!Number.isFinite(n)) return 0;
-  const r = Math.round(n * 10) / 10;
-  return Object.is(r, -0) ? 0 : r;
+  return Math.round(n * 10) / 10;
 }
 
-/**
- * 生成唯一 ID。
- * @param {string} [prefix='hp']
- * @returns {string}
- */
-export function createId(prefix = 'hp') {
-  const safe = typeof prefix === 'string' && prefix.trim() ? prefix.trim().replace(/[^a-zA-Z0-9_-]/g, '') : 'hp';
-  idCounter = (idCounter + 1) % 1000000;
-  return `${safe || 'hp'}_${Date.now().toString(36)}_${idCounter.toString(36)}_${Math.floor(Math.random() * 46656).toString(36)}`;
+/** @param {string} [prefix='pa'] */
+export function createId(prefix = 'pa') {
+  return `${prefix}_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 7)}`;
 }
 
-/**
- * 标准化角色唯一定位键（优先去除空白并小写化）。
- * @param {unknown} rawNameOrId
- * @returns {string}
- */
-export function normalizeCharacterKey(rawNameOrId) {
-  if (typeof rawNameOrId !== 'string') return 'default_character';
-  const cleaned = rawNameOrId.trim();
-  return cleaned.length > 0 ? cleaned : 'default_character';
+/** @param {unknown} rawKey */
+export function normalizeCharacterKey(rawKey) {
+  if (typeof rawKey === 'string' && rawKey.trim().length > 0) {
+    return rawKey.trim().slice(0, 120);
+  }
+  return 'default_character';
 }
 
-/**
- * 去重清理字符串数组。
- * @param {unknown} raw
- * @param {number} [maxLen=20]
- * @returns {string[]}
- */
-export function normalizeStringArray(raw, maxLen = 20) {
-  if (!Array.isArray(raw)) return [];
+/** @param {unknown} list @param {number} [maxItems=16] @returns {string[]} */
+export function normalizeStringArray(list, maxItems = 16) {
+  if (!Array.isArray(list)) return [];
   /** @type {string[]} */
   const out = [];
   const seen = new Set();
-  for (const item of raw) {
+  for (const item of list) {
     if (typeof item !== 'string') continue;
-    const t = item.trim();
-    if (!t) continue;
-    const lower = t.toLowerCase();
-    if (seen.has(lower)) continue;
-    seen.add(lower);
-    out.push(t);
-    if (out.length >= maxLen) break;
+    const cleaned = item.trim().slice(0, 140);
+    if (!cleaned) continue;
+    const low = cleaned.toLowerCase();
+    if (seen.has(low)) continue;
+    seen.add(low);
+    out.push(cleaned);
+    if (out.length >= maxItems) break;
   }
   return out;
 }
 
-/**
- * 根据亲密度（0~100）推导关系阶段。
- * @param {number} intimacy
- * @returns {'stranger' | 'acquaintance' | 'ambiguous' | 'intimate'}
- */
-export function deriveRelationshipStage(intimacy) {
-  const val = clamp(intimacy, 0, 100, 0);
-  if (val >= 80) return RELATIONSHIP_STAGES.INTIMATE;
-  if (val >= 55) return RELATIONSHIP_STAGES.AMBIGUOUS;
-  if (val >= 25) return RELATIONSHIP_STAGES.ACQUAINTANCE;
-  return RELATIONSHIP_STAGES.STRANGER;
-}
-
-/**
- * 归一化 12 维情绪对象（含可选手动抑制锁定 `inhibitionOverride`）。
- * @param {unknown} raw
- * @returns {Record<string, any>}
- */
-export function normalizeAffect(raw) {
+/** @param {unknown} raw */
+export function normalizeTemperament(raw) {
   const src = isPlainObject(raw) ? raw : {};
   /** @type {Record<string, any>} */
-  const affect = {};
-  for (const key of AFFECT_KEYS) {
-    const spec = AFFECT_SPECS[key];
-    affect[key] = round1(clamp(src[key], spec.min, spec.max, spec.defaultVal));
+  const out = {};
+  for (const k of TEMPERAMENT_KEYS) {
+    const sp = TEMPERAMENT_SPECS[k];
+    out[k] = round1(clamp(src[k], sp.min, sp.max, sp.defaultVal));
   }
-  affect.inhibitionOverride =
-    src.inhibitionOverride !== null &&
-    src.inhibitionOverride !== undefined &&
-    src.inhibitionOverride !== '' &&
-    Number.isFinite(Number(src.inhibitionOverride))
-      ? round1(clamp(src.inhibitionOverride, 5, 98, 68))
-      : null;
-  return affect;
+  out.stimulusNotes = typeof src.stimulusNotes === 'string' ? src.stimulusNotes.trim().slice(0, 320) : '';
+  return out;
 }
 
-/**
- * 归一化 7 维性格基底。
- * @param {unknown} raw
- * @returns {Record<string, number>}
- */
+/** @param {unknown} raw */
 export function normalizeTraits(raw) {
   const src = isPlainObject(raw) ? raw : {};
+  const rawHex = isPlainObject(src.hexaco) ? src.hexaco : src;
   /** @type {Record<string, number>} */
-  const traits = {};
-  for (const key of TRAIT_KEYS) {
-    const spec = TRAIT_SPECS[key];
-    traits[key] = round1(clamp(src[key], 0, 100, spec.defaultVal));
+  const hexaco = {};
+  for (const k of HEXACO_KEYS) {
+    const sp = HEXACO_SPECS[k];
+    hexaco[k] = round1(clamp(rawHex[k], sp.min, sp.max, sp.defaultVal));
   }
-  return traits;
-}
 
-/**
- * 归一化角色人设锚点、昼夜作息与情绪稳态基准线。
- * @param {unknown} raw
- */
-export function normalizeProfile(raw) {
-  const src = isPlainObject(raw) ? raw : {};
-  const rawSleep = isPlainObject(src.sleepSchedule) ? src.sleepSchedule : {};
-  const rawBase = isPlainObject(src.baselines) ? src.baselines : {};
+  const rawFacets = isPlainObject(src.facets) ? src.facets : {};
+  /** @type {Record<string, number | null>} */
+  const facets = {};
+  for (const fk of HEXACO_FACET_KEYS) {
+    const v = rawFacets[fk];
+    facets[fk] = v === null || v === undefined || v === '' ? null : round1(clamp(v, 0, 100, 50));
+  }
 
   return {
-    speechStyle: typeof src.speechStyle === 'string' ? src.speechStyle.trim().slice(0, 160) : '',
-    coreValues: normalizeStringArray(src.coreValues, 10),
-    landmines: normalizeStringArray(src.landmines, 16),
-    soothers: normalizeStringArray(src.soothers, 16),
-    sleepSchedule: {
-      lateNightStartHour: Math.round(clamp(rawSleep.lateNightStartHour, 0, 23, 23)),
-      lateNightEndHour: Math.round(clamp(rawSleep.lateNightEndHour, 0, 23, 5)),
+    hexaco,
+    facets,
+    traitExpressionNotes:
+      typeof src.traitExpressionNotes === 'string' ? src.traitExpressionNotes.trim().slice(0, 320) : '',
+  };
+}
+
+/** @param {unknown} raw */
+export function normalizeCapsRule(raw) {
+  const src = isPlainObject(raw) ? raw : {};
+  return {
+    id: typeof src.id === 'string' && src.id.trim() ? src.id.trim() : createId('caps'),
+    ifCueText: typeof src.ifCueText === 'string' ? src.ifCueText.trim().slice(0, 160) : '',
+    cueTags: normalizeStringArray(src.cueTags, 8),
+    thenBehaviorText: typeof src.thenBehaviorText === 'string' ? src.thenBehaviorText.trim().slice(0, 180) : '',
+    weight: round1(clamp(src.weight, 0, 100, 60)),
+    threshold: round1(clamp(src.threshold, 10, 95, 60)),
+    cooldownTurns: Math.round(clamp(src.cooldownTurns, 0, 10, 2)),
+    lastTriggeredTurn: Math.round(clamp(src.lastTriggeredTurn, -100, 1000000, -10)),
+    active: src.active === true,
+  };
+}
+
+/** @param {unknown} raw */
+export function normalizeSchemaItem(raw) {
+  const src = isPlainObject(raw) ? raw : {};
+  const rawType = typeof src.schemaType === 'string' ? src.schemaType.trim() : '';
+  return {
+    id: typeof src.id === 'string' && src.id.trim() ? src.id.trim() : createId('sch'),
+    schemaType: rawType || YOUNG_SCHEMA_TYPES[0],
+    coreBeliefText: typeof src.coreBeliefText === 'string' ? src.coreBeliefText.trim().slice(0, 180) : '',
+    cueTags: normalizeStringArray(src.cueTags, 8),
+    activation: round1(clamp(src.activation, 0, 100, 15)),
+  };
+}
+
+/** @param {unknown} raw */
+export function normalizeAdaptations(raw) {
+  const src = isPlainObject(raw) ? raw : {};
+  const rawState = isPlainObject(src.state) ? src.state : {};
+  const rawSdt = isPlainObject(rawState.sdt) ? rawState.sdt : {};
+  const rawAtt = isPlainObject(src.attachment) ? src.attachment : {};
+  const rawIpc = isPlainObject(src.ipc) ? src.ipc : {};
+  const rawSch = isPlainObject(src.schwartz) ? src.schwartz : {};
+  const rawMot = isPlainObject(src.implicitMotives) ? src.implicitMotives : {};
+  const rawGross = isPlainObject(src.grossRegulation) ? src.grossRegulation : {};
+  const rawVail = isPlainObject(src.vaillantDefenses) ? src.vaillantDefenses : {};
+
+  /** @type {Record<string, number>} */
+  const sdt = {};
+  for (const k of SDT_KEYS) {
+    const sp = SDT_SPECS[k];
+    sdt[k] = round1(clamp(rawSdt[k], sp.min, sp.max, sp.defaultVal));
+  }
+
+  const rawStageWeights = isPlainObject(rawGross.stageWeights) ? rawGross.stageWeights : {};
+  /** @type {Record<string, number>} */
+  const stageWeights = {};
+  for (const sk of GROSS_STAGE_KEYS) {
+    stageWeights[sk] = round1(clamp(rawStageWeights[sk], 0, 100, sk === 'cognitive_reappraisal' ? 55 : 45));
+  }
+  const preferredStage = GROSS_STAGE_KEYS.includes(rawGross.preferredStage)
+    ? rawGross.preferredStage
+    : 'cognitive_reappraisal';
+
+  const primaryLevel = VAILLANT_LEVEL_KEYS.includes(rawVail.primaryLevel)
+    ? rawVail.primaryLevel
+    : 'neurotic';
+
+  const capsRules = Array.isArray(src.capsRules)
+    ? src.capsRules
+        .filter((r) => isPlainObject(r))
+        .slice(0, 12)
+        .map(normalizeCapsRule)
+        .filter((r) => r.ifCueText || r.thenBehaviorText)
+    : [];
+
+  const schemas = Array.isArray(src.schemas)
+    ? src.schemas
+        .filter((s) => isPlainObject(s))
+        .slice(0, 10)
+        .map(normalizeSchemaItem)
+    : [];
+
+  return {
+    state: {
+      valence: round1(clamp(rawState.valence, -100, 100, 0)),
+      arousal: round1(clamp(rawState.arousal, 0, 100, 28)),
+      energy: round1(clamp(rawState.energy, 0, 100, 78)),
+      tension: round1(clamp(rawState.tension, 0, 100, 18)),
+      sdt,
     },
-    baselines: {
-      valence: round1(clamp(rawBase.valence, -60, 60, 0)),
-      arousal: round1(clamp(rawBase.arousal, 5, 70, 28)),
-      energy: round1(clamp(rawBase.energy, 30, 100, 78)),
-      trust: round1(clamp(rawBase.trust, 10, 95, 50)),
-      vulnerability: round1(clamp(rawBase.vulnerability, 5, 65, 15)),
+    attachment: {
+      anxiety: round1(clamp(rawAtt.anxiety, 0, 100, 40)),
+      avoidance: round1(clamp(rawAtt.avoidance, 0, 100, 40)),
+    },
+    ipc: {
+      agency: round1(clamp(rawIpc.agency, -100, 100, 0)),
+      communion: round1(clamp(rawIpc.communion, -100, 100, 0)),
+    },
+    schwartz: {
+      opennessVsConservation: round1(clamp(rawSch.opennessVsConservation, -100, 100, 0)),
+      transcendenceVsEnhancement: round1(clamp(rawSch.transcendenceVsEnhancement, -100, 100, 0)),
+      priorityValues: normalizeStringArray(rawSch.priorityValues, 6),
+      conflictNote: typeof rawSch.conflictNote === 'string' ? rawSch.conflictNote.trim().slice(0, 220) : '',
+    },
+    implicitMotives: {
+      nAch: round1(clamp(rawMot.nAch, 0, 100, 50)),
+      nPow: round1(clamp(rawMot.nPow, 0, 100, 50)),
+      nAff: round1(clamp(rawMot.nAff, 0, 100, 50)),
+      explicitVsImplicitGap:
+        typeof rawMot.explicitVsImplicitGap === 'string' ? rawMot.explicitVsImplicitGap.trim().slice(0, 220) : '',
+    },
+    capsRules,
+    schemas,
+    grossRegulation: {
+      preferredStage,
+      stageWeights,
+      habitNote: typeof rawGross.habitNote === 'string' ? rawGross.habitNote.trim().slice(0, 200) : '',
+    },
+    vaillantDefenses: {
+      primaryLevel,
+      mechanisms: normalizeStringArray(rawVail.mechanisms, 8),
+      triggerNote: typeof rawVail.triggerNote === 'string' ? rawVail.triggerNote.trim().slice(0, 200) : '',
     },
   };
 }
 
-/**
- * 归一化手动锁定配置（支持整角色纯手动锁定，或单独锁定任意几个情绪维度不被 AI/时间改写）。
- * @param {unknown} raw
- */
+/** @param {unknown} raw */
+export function normalizeNarrative(raw) {
+  const src = isPlainObject(raw) ? raw : {};
+  const validTypes = new Set(['high_point', 'low_point', 'turning_point']);
+  const nuclearScenes = Array.isArray(src.nuclearScenes)
+    ? src.nuclearScenes
+        .filter((s) => isPlainObject(s))
+        .slice(0, 10)
+        .map((s) => ({
+          id: typeof s.id === 'string' && s.id.trim() ? s.id.trim() : createId('scn'),
+          type: validTypes.has(s.type) ? s.type : 'turning_point',
+          title: typeof s.title === 'string' ? s.title.trim().slice(0, 80) : '关键记忆片段',
+          narrativeText: typeof s.narrativeText === 'string' ? s.narrativeText.trim().slice(0, 320) : '',
+          triggerKeywords: normalizeStringArray(s.triggerKeywords, 8),
+        }))
+        .filter((s) => s.title || s.narrativeText)
+    : [];
+
+  const sequenceTone = Object.prototype.hasOwnProperty.call(NARRATIVE_TONES, src.sequenceTone)
+    ? src.sequenceTone
+    : 'unencoded';
+  const themeFocus = Object.prototype.hasOwnProperty.call(NARRATIVE_THEMES, src.themeFocus)
+    ? src.themeFocus
+    : 'unencoded';
+
+  return {
+    nuclearScenes,
+    sequenceTone,
+    themeFocus,
+    toneExplanation: typeof src.toneExplanation === 'string' ? src.toneExplanation.trim().slice(0, 220) : '',
+    autobiographicalReasoning:
+      typeof src.autobiographicalReasoning === 'string' ? src.autobiographicalReasoning.trim().slice(0, 300) : '',
+  };
+}
+
+/** @param {unknown} raw */
+export function normalizeEcology5P(raw) {
+  const src = isPlainObject(raw) ? raw : {};
+  const rawEco = isPlainObject(src.ecology) ? src.ecology : {};
+  const raw5p = isPlainObject(src.fiveP) ? src.fiveP : {};
+
+  return {
+    sceneFriction: round1(clamp(src.sceneFriction, 0, 100, 20)),
+    availableSupport: round1(clamp(src.availableSupport, 0, 100, 50)),
+    ecology: {
+      microsystem: typeof rawEco.microsystem === 'string' ? rawEco.microsystem.trim().slice(0, 240) : '',
+      mesosystem: typeof rawEco.mesosystem === 'string' ? rawEco.mesosystem.trim().slice(0, 200) : '',
+      exosystem: typeof rawEco.exosystem === 'string' ? rawEco.exosystem.trim().slice(0, 200) : '',
+      macrosystem: typeof rawEco.macrosystem === 'string' ? rawEco.macrosystem.trim().slice(0, 200) : '',
+      chronosystem: typeof rawEco.chronosystem === 'string' ? rawEco.chronosystem.trim().slice(0, 200) : '',
+    },
+    fiveP: {
+      presenting: typeof raw5p.presenting === 'string' ? raw5p.presenting.trim().slice(0, 240) : '',
+      predisposing: normalizeStringArray(raw5p.predisposing, 8),
+      precipitating: normalizeStringArray(raw5p.precipitating, 8),
+      perpetuating: normalizeStringArray(raw5p.perpetuating, 8),
+      protective: normalizeStringArray(raw5p.protective, 8),
+    },
+  };
+}
+
+/** @param {unknown} raw @param {number} fallbackNow */
+export function normalizeLots(raw, fallbackNow) {
+  const src = isPlainObject(raw) ? raw : {};
+  const validSources = new Set(['L', 'O', 'T', 'S']);
+  const records = Array.isArray(src.records)
+    ? src.records
+        .filter((r) => isPlainObject(r))
+        .slice(-40)
+        .map((r) => ({
+          id: typeof r.id === 'string' && r.id.trim() ? r.id.trim() : createId('lots'),
+          source: validSources.has(r.source) ? r.source : 'O',
+          reporter: typeof r.reporter === 'string' ? r.reporter.trim().slice(0, 60) : '旁观记录',
+          construct: typeof r.construct === 'string' ? r.construct.trim().slice(0, 60) : '情绪表现',
+          score: r.score === null || r.score === undefined || r.score === '' ? null : round1(clamp(r.score, 0, 100, 50)),
+          text: typeof r.text === 'string' ? r.text.trim().slice(0, 240) : '',
+          timestamp:
+            typeof r.timestamp === 'number' && Number.isFinite(r.timestamp) && r.timestamp > 0
+              ? Math.floor(r.timestamp)
+              : fallbackNow,
+          eventId: typeof r.eventId === 'string' ? r.eventId.trim().slice(0, 80) : '',
+        }))
+        .filter((r) => r.text || r.score !== null)
+    : [];
+
+  const discrepancies = Array.isArray(src.discrepancies)
+    ? src.discrepancies
+        .filter((d) => isPlainObject(d))
+        .slice(0, 12)
+        .map((d) => {
+          const selfScore = d.selfScore === null || d.selfScore === undefined ? null : round1(clamp(d.selfScore, 0, 100, 50));
+          const otherScore = d.otherScore === null || d.otherScore === undefined ? null : round1(clamp(d.otherScore, 0, 100, 50));
+          const deltaSO =
+            selfScore !== null && otherScore !== null
+              ? round1(clamp(selfScore - otherScore, -100, 100, 0))
+              : null;
+          return {
+            construct: typeof d.construct === 'string' ? d.construct.trim().slice(0, 60) : '自我认知',
+            selfScore,
+            otherScore,
+            deltaSO,
+            maskNote: typeof d.maskNote === 'string' ? d.maskNote.trim().slice(0, 200) : '',
+          };
+        })
+    : [];
+
+  return { records, discrepancies };
+}
+
+/** @param {unknown} raw */
 export function normalizeManualLocks(raw) {
   const src = isPlainObject(raw) ? raw : {};
-  const rawKeys = Array.isArray(src.lockedAffectKeys) ? src.lockedAffectKeys : [];
-  const validSet = new Set(AFFECT_KEYS);
+  const rawPaths = Array.isArray(src.lockedPaths) ? src.lockedPaths : [];
   /** @type {string[]} */
-  const lockedAffectKeys = [];
+  const lockedPaths = [];
   const seen = new Set();
-  for (const item of rawKeys) {
+  for (const item of rawPaths) {
     if (typeof item !== 'string') continue;
-    const k = item.trim();
-    if (!validSet.has(k) || seen.has(k)) continue;
-    seen.add(k);
-    lockedAffectKeys.push(k);
+    const p = item.trim();
+    if (!p || seen.has(p)) continue;
+    seen.add(p);
+    lockedPaths.push(p);
   }
   return {
     characterLocked: src.characterLocked === true,
-    lockedAffectKeys,
+    lockedPaths,
   };
 }
 
-/**
- * 归一化单条情绪脉搏变动日志。
- * @param {unknown} raw
- * @param {number} fallbackNow
- */
+/** @param {unknown} raw @param {number} fallbackNow */
 export function normalizeHistoryEntry(raw, fallbackNow) {
   const src = isPlainObject(raw) ? raw : {};
-  const rawDeltas = isPlainObject(src.appliedDeltas) ? src.appliedDeltas : {};
-  /** @type {Record<string, number>} */
-  const appliedDeltas = {};
-  for (const k of AFFECT_KEYS) {
-    if (rawDeltas[k] !== undefined && Number.isFinite(Number(rawDeltas[k]))) {
-      const d = round1(clamp(rawDeltas[k], -100, 100, 0));
-      if (d !== 0) appliedDeltas[k] = d;
-    }
-  }
-  const validSources = new Set(['ai', 'local', 'time', 'manual', 'bootstrap']);
-  const source = typeof src.source === 'string' && validSources.has(src.source) ? src.source : 'ai';
-
+  const validSources = new Set(['ai', 'local', 'manual', 'bootstrap']);
   return {
-    id: typeof src.id === 'string' && src.id.trim() ? src.id.trim() : createId('log'),
+    id: typeof src.id === 'string' && src.id.trim() ? src.id.trim() : createId('hist'),
+    eventId: typeof src.eventId === 'string' ? src.eventId.trim().slice(0, 80) : '',
     timestamp:
       typeof src.timestamp === 'number' && Number.isFinite(src.timestamp) && src.timestamp > 0
         ? Math.floor(src.timestamp)
         : fallbackNow,
-    source,
-    reason: typeof src.reason === 'string' ? src.reason.trim().slice(0, 200) : '',
-    appliedDeltas,
-    dominantEmotion: typeof src.dominantEmotion === 'string' ? src.dominantEmotion.trim() : 'valence',
+    source: validSources.has(src.source) ? src.source : 'ai',
+    summary: typeof src.summary === 'string' ? src.summary.trim().slice(0, 220) : '',
+    cues: normalizeStringArray(src.cues, 8),
+    triggeredCaps: normalizeStringArray(src.triggeredCaps, 4),
+    defenseUsed: typeof src.defenseUsed === 'string' ? src.defenseUsed.trim().slice(0, 80) : '',
   };
 }
 
 /**
- * 归一化单个角色的完整情绪状态档案（纯函数，不修改入参）。
+ * 归一化单个角色的完整五层心理学 + LOTS 档案（纯函数，不修改入参）。
  * @param {unknown} raw
  * @param {{ now?: number, characterKey?: string, characterName?: string, characterId?: string }} [options={}]
  */
-export function normalizeCharacterState(raw, options = {}) {
+export function normalizeCharacterProfile(raw, options = {}) {
   const now =
     typeof options?.now === 'number' && Number.isFinite(options.now) && options.now > 0
       ? Math.floor(options.now)
@@ -446,17 +618,6 @@ export function normalizeCharacterState(raw, options = {}) {
     src.characterKey || options?.characterKey || characterId || characterName,
   );
 
-  const affect = normalizeAffect(src.affect);
-  const traits = normalizeTraits(src.traits);
-  const profile = normalizeProfile(src.profile);
-  const manualLocks = normalizeManualLocks(src.manualLocks);
-
-  const rawHistory = Array.isArray(src.history) ? src.history : [];
-  const history = rawHistory
-    .filter((item) => isPlainObject(item))
-    .slice(-30)
-    .map((item) => normalizeHistoryEntry(item, now));
-
   const rawMeta = isPlainObject(src.meta) ? src.meta : {};
   const createdAt =
     typeof rawMeta.createdAt === 'number' && Number.isFinite(rawMeta.createdAt) && rawMeta.createdAt > 0
@@ -466,55 +627,44 @@ export function normalizeCharacterState(raw, options = {}) {
     typeof rawMeta.updatedAt === 'number' && Number.isFinite(rawMeta.updatedAt) && rawMeta.updatedAt >= createdAt
       ? Math.floor(rawMeta.updatedAt)
       : Math.max(createdAt, now);
-  const lastInteractionAt =
-    typeof rawMeta.lastInteractionAt === 'number' &&
-    Number.isFinite(rawMeta.lastInteractionAt) &&
-    rawMeta.lastInteractionAt > 0
-      ? Math.floor(rawMeta.lastInteractionAt)
-      : updatedAt;
-  const bootstrappedAt =
-    typeof rawMeta.bootstrappedAt === 'number' &&
-    Number.isFinite(rawMeta.bootstrappedAt) &&
-    rawMeta.bootstrappedAt > 0
-      ? Math.floor(rawMeta.bootstrappedAt)
-      : null;
+
+  const history = Array.isArray(src.history)
+    ? src.history.filter((h) => isPlainObject(h)).slice(-30).map((h) => normalizeHistoryEntry(h, now))
+    : [];
 
   return {
-    schemaVersion: PULSE_SCHEMA_VERSION,
+    schemaVersion: ATLAS_SCHEMA_VERSION,
     characterKey,
     characterId,
     characterName,
-    relationshipStage: deriveRelationshipStage(affect.intimacy),
-    affect,
-    traits,
-    profile,
-    manualLocks,
+    layer1_temperament: normalizeTemperament(src.layer1_temperament),
+    layer2_traits: normalizeTraits(src.layer2_traits),
+    layer3_adaptations: normalizeAdaptations(src.layer3_adaptations),
+    layer4_narrative: normalizeNarrative(src.layer4_narrative),
+    layer5_ecology5p: normalizeEcology5P(src.layer5_ecology5p),
+    lots: normalizeLots(src.lots, now),
+    manualLocks: normalizeManualLocks(src.manualLocks),
     history,
     meta: {
       createdAt,
       updatedAt,
-      lastInteractionAt,
-      bootstrappedAt,
+      bootstrappedAt:
+        typeof rawMeta.bootstrappedAt === 'number' && rawMeta.bootstrappedAt > 0
+          ? Math.floor(rawMeta.bootstrappedAt)
+          : null,
       bootstrapSource: typeof rawMeta.bootstrapSource === 'string' ? rawMeta.bootstrapSource.trim() : '',
       turnCount: Math.max(0, Math.floor(clamp(rawMeta.turnCount, 0, 1000000, 0))),
-      reunionPending: rawMeta.reunionPending === true,
-      lastSeparationHours: round1(clamp(rawMeta.lastSeparationHours, 0, 100000, 0)),
+      lastEventId: typeof rawMeta.lastEventId === 'string' ? rawMeta.lastEventId.trim().slice(0, 80) : '',
     },
   };
 }
 
-/**
- * 创建新角色默认情绪档案。
- * @param {{ now?: number, characterKey?: string, characterName?: string, characterId?: string }} [options={}]
- */
-export function createDefaultCharacterState(options = {}) {
-  return normalizeCharacterState({}, options);
+/** @param {{ now?: number, characterKey?: string, characterName?: string, characterId?: string }} [options={}] */
+export function createDefaultCharacterProfile(options = {}) {
+  return normalizeCharacterProfile({}, options);
 }
 
-/**
- * 归一化全局设置与单主力 API 配置。
- * @param {unknown} raw
- */
+/** @param {unknown} raw */
 export function normalizeSettings(raw) {
   const src = isPlainObject(raw) ? raw : {};
   const rawApi = isPlainObject(src.api) ? src.api : {};
@@ -530,41 +680,27 @@ export function normalizeSettings(raw) {
   }
 
   return {
-    schemaVersion: PULSE_SCHEMA_VERSION,
+    schemaVersion: ATLAS_SCHEMA_VERSION,
     enabled: typeof src.enabled === 'boolean' ? src.enabled : true,
     showFloatingHud: typeof src.showFloatingHud === 'boolean' ? src.showFloatingHud : true,
-    autoTuneOnMessage: typeof src.autoTuneOnMessage === 'boolean' ? src.autoTuneOnMessage : true,
-    autoBootstrapFromWorldInfo:
-      typeof src.autoBootstrapFromWorldInfo === 'boolean' ? src.autoBootstrapFromWorldInfo : true,
-    yieldToHumanPulseFlag: true,
-    sensitivity: round1(clamp(src.sensitivity, 0.5, 1.6, 1.0)),
-    maxPromptChars: Math.round(clamp(src.maxPromptChars, 300, 4000, 1150)),
-    enableTimeOverride: src.enableTimeOverride === true,
-    simulatedTimeMs:
-      typeof src.simulatedTimeMs === 'number' && Number.isFinite(src.simulatedTimeMs) && src.simulatedTimeMs > 0
-        ? Math.floor(src.simulatedTimeMs)
-        : null,
+    autoEvaluateOnMessage: typeof src.autoEvaluateOnMessage === 'boolean' ? src.autoEvaluateOnMessage : true,
+    autoEnrollOnChat: typeof src.autoEnrollOnChat === 'boolean' ? src.autoEnrollOnChat : true,
+    maxPromptChars: Math.round(clamp(src.maxPromptChars, 400, 3200, 1350)),
     api: {
-      name:
-        typeof rawApi.name === 'string' && rawApi.name.trim()
-          ? rawApi.name.trim()
-          : '主力情绪推理 API',
+      name: typeof rawApi.name === 'string' && rawApi.name.trim() ? rawApi.name.trim() : '主力心理学推理 API',
       baseUrl:
         typeof rawApi.baseUrl === 'string'
           ? rawApi.baseUrl.trim().replace(/\/+$/, '')
           : 'https://api.openai.com/v1',
       apiKey: typeof rawApi.apiKey === 'string' ? rawApi.apiKey.trim() : '',
       model: typeof rawApi.model === 'string' ? rawApi.model.trim() : '',
-      timeoutMs: Math.round(clamp(rawApi.timeoutMs, 1500, 120000, 18000)),
+      timeoutMs: Math.round(clamp(rawApi.timeoutMs, 1500, 120000, 20000)),
       extraHeaders,
     },
   };
 }
 
-/**
- * 创建默认全局配置。
- * @param {Record<string, any>} [overrides={}]
- */
+/** @param {Record<string, any>} [overrides={}] */
 export function createDefaultSettings(overrides = {}) {
   return normalizeSettings(overrides);
 }

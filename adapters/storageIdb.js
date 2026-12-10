@@ -1,97 +1,68 @@
 /**
- * @fileoverview HumanPulse IndexedDB 本地角色情绪档案库（自动支持 Node 内存回退）。
- *
- * 数据库：`HumanPulseDB`
- * Object Stores：
- * - `characters`：按 `characterKey` 独立存储每个角色的 12 维情绪状态、7 维性格基底与脉搏历史日志；
- * - `settings`：存储全局配置与主力 API 参数。
+ * @fileoverview PsycheAtlas IndexedDB 持久化存储适配层（库名 `PsycheAtlasDB`）。
+ * 支持按 `characterKey` 严格隔离每个角色的五层心理学 + LOTS 完整档案，
+ * 并在无浏览器 IndexedDB 环境下自动回退内存 Map 后端（便于 Node/Vitest 直接验证）。
  */
 
 import {
-  createDefaultCharacterState,
+  ATLAS_SCHEMA_VERSION,
+  createDefaultCharacterProfile,
   createDefaultSettings,
   isPlainObject,
   normalizeCharacterKey,
-  normalizeCharacterState,
+  normalizeCharacterProfile,
   normalizeSettings,
 } from '../core/schema.js';
 
-export const DB_NAME = 'HumanPulseDB';
-export const DB_VERSION = 1;
-export const STORE_CHARACTERS = 'characters';
-export const STORE_SETTINGS = 'settings';
-export const BACKUP_FORMAT = 'HumanPulseBackup';
-export const BACKUP_VERSION = 1;
+const DB_NAME = 'PsycheAtlasDB';
+const DB_VERSION = 1;
+const STORE_CHARACTERS = 'characters';
+const STORE_SETTINGS = 'settings';
+const SETTINGS_KEY = 'global_settings';
 
-const GLOBAL_SETTINGS_KEY = 'global';
-
-function cloneJson(val) {
-  return JSON.parse(JSON.stringify(val));
+function cloneJson(v) {
+  return JSON.parse(JSON.stringify(v));
 }
 
-export function createPulseStorage(options = {}) {
-  const customIdb = options?.indexedDB;
-  /** @type {Map<string, any>} */
-  const memCharacters = new Map();
-  /** @type {Map<string, any>} */
-  const memSettings = new Map();
-
+export function createAtlasStorage() {
   /** @type {Promise<IDBDatabase | null> | null} */
   let dbPromise = null;
   let idbDisabled = false;
+  /** @type {Map<string, any>} */
+  const memCharacters = new Map();
+  /** @type {any} */
+  let memSettings = null;
 
-  function resolveIdb() {
-    if (idbDisabled) return null;
-    if (customIdb !== undefined) return customIdb;
-    if (typeof globalThis !== 'undefined' && globalThis.indexedDB) {
-      return globalThis.indexedDB;
-    }
-    return null;
-  }
-
-  function getDb() {
-    const idb = resolveIdb();
-    if (!idb || typeof idb.open !== 'function') {
-      return Promise.resolve(null);
-    }
-    if (dbPromise !== null) return dbPromise;
-
-    dbPromise = new Promise((resolve) => {
-      try {
-        const req = idb.open(DB_NAME, DB_VERSION);
-        req.onupgradeneeded = () => {
-          const db = req.result;
-          if (!db.objectStoreNames.contains(STORE_CHARACTERS)) {
-            db.createObjectStore(STORE_CHARACTERS, { keyPath: 'characterKey' });
-          }
-          if (!db.objectStoreNames.contains(STORE_SETTINGS)) {
-            db.createObjectStore(STORE_SETTINGS, { keyPath: 'key' });
-          }
-        };
-        req.onsuccess = () => {
-          const db = req.result;
-          db.onversionchange = () => {
-            db.close();
-            dbPromise = null;
+  async function getDb() {
+    if (idbDisabled || typeof indexedDB === 'undefined' || !indexedDB) return null;
+    if (!dbPromise) {
+      dbPromise = new Promise((resolve) => {
+        try {
+          const req = indexedDB.open(DB_NAME, DB_VERSION);
+          req.onupgradeneeded = () => {
+            const db = req.result;
+            if (!db.objectStoreNames.contains(STORE_CHARACTERS)) {
+              db.createObjectStore(STORE_CHARACTERS, { keyPath: 'characterKey' });
+            }
+            if (!db.objectStoreNames.contains(STORE_SETTINGS)) {
+              db.createObjectStore(STORE_SETTINGS, { keyPath: 'id' });
+            }
           };
-          resolve(db);
-        };
-        req.onerror = () => {
+          req.onsuccess = () => resolve(req.result);
+          req.onerror = () => {
+            idbDisabled = true;
+            resolve(null);
+          };
+          req.onblocked = () => {
+            idbDisabled = true;
+            resolve(null);
+          };
+        } catch {
           idbDisabled = true;
-          dbPromise = null;
           resolve(null);
-        };
-        req.onblocked = () => {
-          idbDisabled = true;
-          dbPromise = null;
-          resolve(null);
-        };
-      } catch {
-        idbDisabled = true;
-        dbPromise = null;
-        resolve(null);
-      }
-    });
+        }
+      });
+    }
     return dbPromise;
   }
 
@@ -102,25 +73,22 @@ export function createPulseStorage(options = {}) {
         const store = tx.objectStore(storeName);
         const req = op(store);
         let result;
-        req.onsuccess = () => {
-          result = req.result;
-        };
-        req.onerror = () => reject(req.error || new Error('IDB request error'));
+        if (req && typeof req === 'object' && 'onsuccess' in req) {
+          req.onsuccess = () => {
+            result = req.result;
+          };
+          req.onerror = () => reject(req.error || new Error('IndexedDB request failed'));
+        }
         tx.oncomplete = () => resolve(result);
-        tx.onerror = () => reject(tx.error || new Error('IDB tx error'));
-        tx.onabort = () => reject(tx.error || new Error('IDB tx aborted'));
+        tx.onerror = () => reject(tx.error || new Error('IndexedDB tx failed'));
+        tx.onabort = () => reject(tx.error || new Error('IndexedDB tx aborted'));
       } catch (err) {
         reject(err);
       }
     });
   }
 
-  /**
-   * 检查某个角色是否已有持久化档案。
-   * @param {string} characterKey
-   * @returns {Promise<boolean>}
-   */
-  async function hasCharacterState(characterKey) {
+  async function hasCharacterProfile(characterKey) {
     const key = normalizeCharacterKey(characterKey);
     const db = await getDb();
     if (db !== null) {
@@ -134,16 +102,10 @@ export function createPulseStorage(options = {}) {
     return memCharacters.has(key);
   }
 
-  /**
-   * 获取指定角色的独立情绪档案（不存在时返回归一化默认档案）。
-   * @param {string} characterKey
-   * @param {{ characterName?: string, characterId?: string, now?: number }} [meta={}]
-   */
-  async function getCharacterState(characterKey, meta = {}) {
+  async function getCharacterProfile(characterKey, meta = {}) {
     const key = normalizeCharacterKey(characterKey);
     const db = await getDb();
     let rec = null;
-
     if (db !== null) {
       try {
         rec = await runTx(db, STORE_CHARACTERS, 'readonly', (s) => s.get(key));
@@ -155,15 +117,15 @@ export function createPulseStorage(options = {}) {
       rec = memCharacters.get(key) || null;
     }
 
-    if (isPlainObject(rec) && isPlainObject(rec.state)) {
-      return normalizeCharacterState(rec.state, {
+    if (isPlainObject(rec) && isPlainObject(rec.profile)) {
+      return normalizeCharacterProfile(rec.profile, {
         characterKey: key,
         characterName: meta?.characterName,
         characterId: meta?.characterId,
         now: meta?.now,
       });
     }
-    return createDefaultCharacterState({
+    return createDefaultCharacterProfile({
       characterKey: key,
       characterName: meta?.characterName || key,
       characterId: meta?.characterId || key,
@@ -171,20 +133,14 @@ export function createPulseStorage(options = {}) {
     });
   }
 
-  /**
-   * 保存指定角色的独立情绪档案。
-   * @param {string} characterKey
-   * @param {unknown} state
-   */
-  async function saveCharacterState(characterKey, state) {
+  async function saveCharacterProfile(characterKey, profile) {
     const key = normalizeCharacterKey(characterKey);
-    const normalized = normalizeCharacterState(state, { characterKey: key });
+    const normalized = normalizeCharacterProfile(profile, { characterKey: key });
     const record = {
       characterKey: key,
       updatedAt: normalized.meta.updatedAt,
-      state: cloneJson(normalized),
+      profile: cloneJson(normalized),
     };
-
     const db = await getDb();
     if (db !== null) {
       try {
@@ -199,26 +155,7 @@ export function createPulseStorage(options = {}) {
     return normalized;
   }
 
-  /**
-   * 删除或重置指定角色的情绪档案。
-   * @param {string} characterKey
-   * @param {{ characterName?: string, characterId?: string }} [meta={}]
-   */
-  async function resetCharacterState(characterKey, meta = {}) {
-    const key = normalizeCharacterKey(characterKey);
-    const fresh = createDefaultCharacterState({
-      characterKey: key,
-      characterName: meta?.characterName || key,
-      characterId: meta?.characterId || key,
-    });
-    return saveCharacterState(key, fresh);
-  }
-
-  /**
-   * 删除指定角色档案。
-   * @param {string} characterKey
-   */
-  async function deleteCharacterState(characterKey) {
+  async function deleteCharacterProfile(characterKey) {
     const key = normalizeCharacterKey(characterKey);
     const db = await getDb();
     if (db !== null) {
@@ -233,49 +170,39 @@ export function createPulseStorage(options = {}) {
     }
   }
 
-  /**
-   * 列出全部已建档角色的完整状态列表（按最近更新时间降序排列）。
-   */
   async function listAllCharacters() {
     const db = await getDb();
     /** @type {any[]} */
-    let records = [];
+    let rows = [];
     if (db !== null) {
       try {
-        const all = await runTx(db, STORE_CHARACTERS, 'readonly', (s) => s.getAll());
-        records = Array.isArray(all) ? all : [];
+        rows = (await runTx(db, STORE_CHARACTERS, 'readonly', (s) => s.getAll())) || [];
       } catch {
         idbDisabled = true;
-        records = Array.from(memCharacters.values());
+        rows = Array.from(memCharacters.values());
       }
     } else {
-      records = Array.from(memCharacters.values());
+      rows = Array.from(memCharacters.values());
     }
 
-    const states = [];
-    for (const item of records) {
-      if (!isPlainObject(item) || typeof item.characterKey !== 'string') continue;
-      states.push(normalizeCharacterState(item.state, { characterKey: item.characterKey }));
-    }
-    states.sort((a, b) => b.meta.updatedAt - a.meta.updatedAt);
-    return states;
+    return rows
+      .filter((r) => isPlainObject(r) && isPlainObject(r.profile))
+      .map((r) => normalizeCharacterProfile(r.profile, { characterKey: r.characterKey }))
+      .sort((a, b) => (b.meta.updatedAt || 0) - (a.meta.updatedAt || 0));
   }
 
-  /**
-   * 读取全局设置。
-   */
   async function getSettings() {
     const db = await getDb();
     let rec = null;
     if (db !== null) {
       try {
-        rec = await runTx(db, STORE_SETTINGS, 'readonly', (s) => s.get(GLOBAL_SETTINGS_KEY));
+        rec = await runTx(db, STORE_SETTINGS, 'readonly', (s) => s.get(SETTINGS_KEY));
       } catch {
         idbDisabled = true;
-        rec = memSettings.get(GLOBAL_SETTINGS_KEY) || null;
+        rec = memSettings;
       }
     } else {
-      rec = memSettings.get(GLOBAL_SETTINGS_KEY) || null;
+      rec = memSettings;
     }
     if (isPlainObject(rec) && isPlainObject(rec.settings)) {
       return normalizeSettings(rec.settings);
@@ -283,42 +210,30 @@ export function createPulseStorage(options = {}) {
     return createDefaultSettings();
   }
 
-  /**
-   * 保存全局设置。
-   * @param {unknown} settings
-   */
   async function saveSettings(settings) {
     const normalized = normalizeSettings(settings);
-    const rec = {
-      key: GLOBAL_SETTINGS_KEY,
-      updatedAt: Date.now(),
-      settings: cloneJson(normalized),
-    };
+    const record = { id: SETTINGS_KEY, updatedAt: Date.now(), settings: cloneJson(normalized) };
     const db = await getDb();
     if (db !== null) {
       try {
-        await runTx(db, STORE_SETTINGS, 'readwrite', (s) => s.put(rec));
+        await runTx(db, STORE_SETTINGS, 'readwrite', (s) => s.put(record));
       } catch {
         idbDisabled = true;
-        memSettings.set(GLOBAL_SETTINGS_KEY, rec);
+        memSettings = record;
       }
     } else {
-      memSettings.set(GLOBAL_SETTINGS_KEY, rec);
+      memSettings = record;
     }
     return normalized;
   }
 
-  /**
-   * 导出整库备份 JSON（全部角色情绪档案 + 全局设置）。
-   */
   async function exportAllBackup() {
-    const characters = await listAllCharacters();
-    const settings = await getSettings();
+    const [characters, settings] = await Promise.all([listAllCharacters(), getSettings()]);
     return JSON.stringify(
       {
-        format: BACKUP_FORMAT,
-        version: BACKUP_VERSION,
-        exportedAt: Date.now(),
+        app: 'PsycheAtlas',
+        schemaVersion: ATLAS_SCHEMA_VERSION,
+        exportedAt: new Date().toISOString(),
         settings,
         characters,
       },
@@ -327,51 +242,42 @@ export function createPulseStorage(options = {}) {
     );
   }
 
-  /**
-   * 导入整库备份 JSON。
-   * @param {string} jsonString
-   */
   async function importAllBackup(jsonString) {
     if (typeof jsonString !== 'string' || !jsonString.trim()) {
-      return { ok: false, error: '备份文件内容为空' };
+      return { ok: false, count: 0, error: '导入内容为空' };
     }
     let parsed;
     try {
       parsed = JSON.parse(jsonString);
-    } catch (err) {
-      return { ok: false, error: `JSON 解析失败：${err instanceof Error ? err.message : String(err)}` };
+    } catch {
+      return { ok: false, count: 0, error: 'JSON 格式解析失败，请确认备份文件完整' };
     }
-    if (!isPlainObject(parsed) || parsed.format !== BACKUP_FORMAT) {
-      return { ok: false, error: '非法的 HumanPulse 备份格式' };
+    if (!isPlainObject(parsed) || !Array.isArray(parsed.characters)) {
+      return { ok: false, count: 0, error: '文件格式不匹配，缺少 characters 角色列表' };
     }
-    if (!Array.isArray(parsed.characters)) {
-      return { ok: false, error: '备份缺少 characters 数组' };
+    let count = 0;
+    for (const item of parsed.characters) {
+      if (!isPlainObject(item)) continue;
+      const norm = normalizeCharacterProfile(item);
+      await saveCharacterProfile(norm.characterKey, norm);
+      count += 1;
     }
-
     if (isPlainObject(parsed.settings)) {
       await saveSettings(parsed.settings);
     }
-    let count = 0;
-    for (const charState of parsed.characters) {
-      if (!isPlainObject(charState)) continue;
-      const key = normalizeCharacterKey(charState.characterKey || charState.characterId || charState.characterName);
-      await saveCharacterState(key, charState);
-      count += 1;
-    }
-    return { ok: true, count };
+    return { ok: true, count, error: null };
   }
 
   function clearMemoryBackend() {
     memCharacters.clear();
-    memSettings.clear();
+    memSettings = null;
   }
 
   return {
-    hasCharacterState,
-    getCharacterState,
-    saveCharacterState,
-    resetCharacterState,
-    deleteCharacterState,
+    hasCharacterProfile,
+    getCharacterProfile,
+    saveCharacterProfile,
+    deleteCharacterProfile,
     listAllCharacters,
     getSettings,
     saveSettings,
@@ -381,13 +287,11 @@ export function createPulseStorage(options = {}) {
   };
 }
 
-const defaultStorage = createPulseStorage();
-
-export const hasCharacterState = defaultStorage.hasCharacterState;
-export const getCharacterState = defaultStorage.getCharacterState;
-export const saveCharacterState = defaultStorage.saveCharacterState;
-export const resetCharacterState = defaultStorage.resetCharacterState;
-export const deleteCharacterState = defaultStorage.deleteCharacterState;
+const defaultStorage = createAtlasStorage();
+export const hasCharacterProfile = defaultStorage.hasCharacterProfile;
+export const getCharacterProfile = defaultStorage.getCharacterProfile;
+export const saveCharacterProfile = defaultStorage.saveCharacterProfile;
+export const deleteCharacterProfile = defaultStorage.deleteCharacterProfile;
 export const listAllCharacters = defaultStorage.listAllCharacters;
 export const getSettings = defaultStorage.getSettings;
 export const saveSettings = defaultStorage.saveSettings;

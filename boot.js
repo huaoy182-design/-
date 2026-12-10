@@ -1,25 +1,25 @@
 /**
- * @fileoverview HumanPulse v1.0.0 移动端缓存自愈引导入口（SillyTavern `manifest.json` 主入口）。
- *
- * 1. 顶层同步声明 `globalThis.humanPulseIntercept` 与 `globalThis.__HUMAN_PULSE_ACTIVE__`，
- *    确保酒馆生成拦截器与 HumanMind 自动礼让标志零时序丢失；
- * 2. 版本更新时通过 `fetch(..., { cache: 'reload' })` 自动刷新移动端浏览器全部 ES6 模块磁盘缓存；
- * 3. 动态挂载带版本号的 `style.css` 与 `index.js`。
+ * @fileoverview PsycheAtlas v1.0.0 移动端缓存自愈引导入口（SillyTavern `manifest.json` 主入口）。
+ * 1. 顶层同步声明 `globalThis.psycheAtlasIntercept` 与 `globalThis.__PSYCHE_ATLAS_ACTIVE__`；
+ * 2. 版本变更时通过 `fetch(..., { cache: 'reload' })` 自动刷新移动端 ES6 子模块与 CSS 磁盘缓存；
+ * 3. 动态挂载带版本号参数的 `style.css` 与 `index.js`。
  */
 
-export const HUMANPULSE_BUILD_VERSION = '1.2.0';
+export const PSYCHE_ATLAS_VERSION = '1.0.0';
 
-const PULSE_ASSETS = Object.freeze([
+const ATLAS_ASSETS = Object.freeze([
   './style.css',
   './index.js',
   './core/schema.js',
-  './core/affectEngine.js',
-  './core/expressionDirector.js',
-  './core/autoTuner.js',
+  './core/temperamentTrait.js',
+  './core/adaptationEngine.js',
+  './core/narrativeLots.js',
+  './core/directorBuilder.js',
+  './core/aiExtractor.js',
   './adapters/storageIdb.js',
   './adapters/apiClient.js',
   './adapters/stBridge.js',
-  './ui/floatingHud.js',
+  './ui/floatingModal.js',
   './ui/settingsDrawer.js',
 ]);
 
@@ -27,10 +27,11 @@ const PULSE_ASSETS = Object.freeze([
 let mainModulePromise = null;
 
 if (typeof globalThis !== 'undefined') {
+  globalThis.__PSYCHE_ATLAS_ACTIVE__ = true;
   globalThis.__HUMAN_PULSE_ACTIVE__ = true;
 }
 
-async function bootHumanPulse() {
+async function bootPsycheAtlas() {
   const isBrowserHttp =
     typeof window !== 'undefined' &&
     typeof document !== 'undefined' &&
@@ -38,10 +39,10 @@ async function bootHumanPulse() {
 
   if (isBrowserHttp) {
     try {
-      const cssId = 'humanpulse-versioned-css';
+      const cssId = 'psycheatlas-versioned-css';
       if (!document.getElementById(cssId) && document.head) {
         const cssUrl = new URL('./style.css', import.meta.url);
-        cssUrl.searchParams.set('v', HUMANPULSE_BUILD_VERSION);
+        cssUrl.searchParams.set('v', PSYCHE_ATLAS_VERSION);
         const link = document.createElement('link');
         link.id = cssId;
         link.rel = 'stylesheet';
@@ -53,14 +54,14 @@ async function bootHumanPulse() {
     }
 
     try {
-      const flagKey = 'hp_module_cache_ver';
+      const flagKey = 'pa_module_cache_ver';
       const cachedVer = typeof localStorage !== 'undefined' ? localStorage.getItem(flagKey) : null;
-      if (cachedVer !== HUMANPULSE_BUILD_VERSION && typeof fetch === 'function') {
+      if (cachedVer !== PSYCHE_ATLAS_VERSION && typeof fetch === 'function') {
         await Promise.allSettled(
-          PULSE_ASSETS.map((rel) => fetch(new URL(rel, import.meta.url).href, { cache: 'reload' })),
+          ATLAS_ASSETS.map((rel) => fetch(new URL(rel, import.meta.url).href, { cache: 'reload' })),
         );
         if (typeof localStorage !== 'undefined') {
-          localStorage.setItem(flagKey, HUMANPULSE_BUILD_VERSION);
+          localStorage.setItem(flagKey, PSYCHE_ATLAS_VERSION);
         }
       }
     } catch {
@@ -68,37 +69,35 @@ async function bootHumanPulse() {
     }
 
     const entryUrl = new URL('./index.js', import.meta.url);
-    entryUrl.searchParams.set('v', HUMANPULSE_BUILD_VERSION);
+    entryUrl.searchParams.set('v', PSYCHE_ATLAS_VERSION);
     return import(entryUrl.href);
   }
 
   return import(new URL('./index.js', import.meta.url).href);
 }
 
-if (typeof globalThis !== 'undefined' && typeof globalThis.humanPulseIntercept !== 'function') {
-  globalThis.humanPulseIntercept = async function humanPulseInterceptProxy(
+if (typeof globalThis !== 'undefined' && typeof globalThis.psycheAtlasIntercept !== 'function') {
+  globalThis.psycheAtlasIntercept = async function psycheAtlasInterceptProxy(
     chat,
     contextSize,
     abort,
     type,
   ) {
     try {
-      if (!mainModulePromise) {
-        mainModulePromise = bootHumanPulse();
-      }
+      if (!mainModulePromise) mainModulePromise = bootPsycheAtlas();
       const mod = await mainModulePromise;
-      if (mod && typeof mod.humanPulseIntercept === 'function') {
-        return await mod.humanPulseIntercept(chat, contextSize, abort, type);
+      if (mod && typeof mod.psycheAtlasIntercept === 'function') {
+        return await mod.psycheAtlasIntercept(chat, contextSize, abort, type);
       }
     } catch (err) {
-      console.warn('[HumanPulse] boot proxy bypassed error safely:', err);
+      console.warn('[PsycheAtlas] boot proxy bypassed error safely:', err);
     }
   };
 }
 
 if (typeof window !== 'undefined' && typeof document !== 'undefined') {
-  mainModulePromise = bootHumanPulse().catch((err) => {
-    console.warn('[HumanPulse] boot error:', err);
+  mainModulePromise = bootPsycheAtlas().catch((err) => {
+    console.warn('[PsycheAtlas] boot error:', err);
     return null;
   });
 }

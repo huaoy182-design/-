@@ -1,0 +1,123 @@
+import { clamp, round1, SDT_SPECS, VAILLANT_LEVELS } from './schema.js';
+import { computeTraitBiases } from './temperamentTrait.js';
+import { selectGrossAndVaillant } from './adaptationEngine.js';
+import { evaluateFivePContext, recallNarrativeAnchor, summarizeLotsEvidence } from './narrativeLots.js';
+
+function compact(value, limit) {
+  const text = String(value ?? '').trim().replace(/\s+/g, ' ');
+  if (text.length <= limit) return text;
+  if (limit <= 0) return '';
+  return `${text.slice(0, limit - 1).replace(/[\uD800-\uDBFF]$/, '')}…`;
+}
+
+function strongestSdt(state, suffix) {
+  return Object.keys(SDT_SPECS).filter((key) => key.endsWith(suffix)).reduce((best, key) => (
+    best === null || state.sdt[key] > state.sdt[best] ? key : best
+  ), null);
+}
+
+function baselineStance(profile, traits) {
+  const { ipc, schwartz } = profile.layer3_adaptations;
+  const action = ipc.agency >= 25 ? '主动定下交谈方向' : ipc.agency <= -25 ? '等待对方表态再行动' : '先观察再开口';
+  const relation = ipc.communion >= 25 || traits.socialApproach >= 0.3 ? '主动示好' :
+    ipc.communion <= -25 || traits.socialApproach <= -0.3 ? '保持距离' : '留给对方回应的余地';
+  const value = compact(schwartz.priorityValues?.[0], 24) ||
+    (schwartz.opennessVsConservation >= 25 ? '探索变化' : schwartz.opennessVsConservation <= -25 ? '维持秩序' :
+      schwartz.transcendenceVsEnhancement >= 25 ? '照顾他人' : schwartz.transcendenceVsEnhancement <= -25 ? '守住自身利益' : '现场承诺');
+  const manner = traits.moralRestraint >= 0.3 ? '直说并守住公平' : traits.angerResistance <= -0.3 ? '容易顶回去' :
+    traits.planningDiscipline >= 0.3 ? '按次序推进' : traits.emotionalSensitivity >= 0.3 ? '留心关系变化' :
+      traits.cognitiveOpenness >= 0.3 ? '尝试新的说法' : '用具体动作回应';
+  return `${action}，${relation}；${manner}，优先顾及${value}`;
+}
+
+function directorDetails(profile, options) {
+  const { state, schemas, capsRules } = profile.layer3_adaptations;
+  const report = options.lastStepReport;
+  const cues = options.cues ?? [];
+  const recentText = options.recentText ?? '';
+  const activeSchema = schemas.reduce((best, schema) => (
+    schema.activation > 15 && (!best || schema.activation > best.activation) ? schema : best
+  ), null);
+  const triggeredCaps = (report?.capsReport?.triggeredRules?.length ? report.capsReport.triggeredRules : capsRules.filter((rule) => rule.active))
+    .filter((rule) => rule.thenBehaviorText)
+    .reduce((best, rule) => (!best || (rule.score ?? rule.weight) > (best.score ?? best.weight) ? rule : best), null);
+  const coping = report?.copingReport ?? selectGrossAndVaillant(profile, state.tension, cues);
+  const copingSummary = [coping.grossStage && `${coping.grossLabel?.split('（')[0] || coping.grossStage}（${coping.expressionEffect}）`,
+    coping.vaillantMechanism && `${VAILLANT_LEVELS[coping.vaillantLevel]?.split('（')[0] ?? '防御'}·${compact(coping.vaillantMechanism, 36)}`].filter(Boolean).join('；');
+  const { topBlindspot } = report?.lotsSummary ?? summarizeLotsEvidence(profile);
+  const narrative = profile.layer4_narrative;
+  const anchor = report?.narrativeAnchor ?? recallNarrativeAnchor(profile, cues, recentText);
+  const tone = anchor?.sequenceTone ?? narrative.sequenceTone;
+  const toneHint = tone === 'redemption' ? '让旧痛转为眼下的一点选择' : tone === 'contamination' ? '让眼前的好意沾上一点旧疑虑' : '';
+  const sceneHint = anchor && compact(anchor.scene.title || anchor.scene.narrativeText, 44);
+  const theme = { agency: '守住选择权', communion: '试探关系能否承受真话', dual: '在自主与联结之间作选择' }[anchor?.themeFocus];
+  const narrativeHint = sceneHint || toneHint ? [sceneHint && `借「${sceneHint}」的余韵`, toneHint, theme,
+    anchor && compact(anchor.autobiographicalReasoning, 52), '只从措辞或动作带出'].filter(Boolean).join('，') : '';
+  const { presenting, protective } = evaluateFivePContext(profile, cues, recentText);
+  const brake = round1(clamp(report?.temperamentReport?.brakeCapacity ?? profile.layer1_temperament.effortfulControl, 0, 100, 50));
+  const extreme = state.tension >= 80 || state.valence <= -70;
+  const traits = report?.traitBiases ?? computeTraitBiases(profile);
+  const stance = triggeredCaps ? compact(triggeredCaps.thenBehaviorText, 92) : baselineStance(profile, traits);
+  const rst = report?.temperamentReport;
+  const strongestChannel = rst && [['BAS 奖赏趋近', rst.basAct], ['FFFS 威胁回避', rst.fffsAct], ['BIS 冲突警觉', rst.bisAct]]
+    .reduce((best, item) => item[1] > best[1] ? item : best);
+  const dominantLabel = strongestChannel?.[1] > 0 ? strongestChannel[0] :
+    extreme ? '强烈紧绷' : state.tension >= 50 ? '警觉' : state.valence >= 20 ? '积极' : state.valence <= -20 ? '低落' : '平稳';
+  const sat = strongestSdt(state, 'Sat');
+  const frust = strongestSdt(state, 'Frust');
+  const summaryBadge = `${dominantLabel} · 张力 ${state.tension}`;
+  const current = `当下激活：效价${state.valence}，唤醒${state.arousal}，精力${state.energy}，张力${state.tension}；${SDT_SPECS[frust].label}${state.sdt[frust]}、${SDT_SPECS[sat].label}${state.sdt[sat]}${activeSchema ? `；图式「${compact(activeSchema.schemaType, 28)}」${activeSchema.activation}` : ''}；${strongestChannel?.[1] > 0 ? `${strongestChannel[0]}${strongestChannel[1]}` : 'rRST 无显著激活'}。`;
+  const blindspot = Math.abs(topBlindspot?.deltaSO ?? 0) >= 20 ?
+    `内外反差：「${compact(topBlindspot.construct, 32)}」自评${topBlindspot.selfScore}、旁观${topBlindspot.otherScore}；${compact(topBlindspot.maskNote, 80)}` : '';
+  const primary = extreme ? `先拉开距离、缩短回应；缓过来后再${stance}` : stance;
+  const boundary = ['努力控制' + brake, extreme ? '张力过高时先止损，暂缓复杂解释或重大承诺' : '通过语气和动作表现心理变化',
+    presenting && `当前处境「${compact(presenting, 60)}」`, protective[0] && `可借力「${compact(protective[0], 60)}」`].filter(Boolean).join('；');
+  return {
+    summaryBadge, dominantLabel, activeSchema, topBlindspot: topBlindspot ?? null, triggeredCaps, copingSummary,
+    current, blindspot, primary, narrativeHint, boundary,
+  };
+}
+
+function compilePrompt(profile, options, details) {
+  const budget = Math.floor(clamp(options.maxChars, 0, Number.MAX_SAFE_INTEGER, 1350));
+  const label = '条件反应与防御：';
+  const header = `[心象图谱·五层心理导演 — ${compact(profile.characterName, 80) || '未命名角色'}]`;
+  const primary = `${label}${details.primary}。`;
+  if (header.length + 1 + primary.length > budget) {
+    const roomForHeader = budget - primary.length - 1;
+    if (roomForHeader >= 6) return `${compact(header.slice(0, -1), roomForHeader - 1)}]\n${primary}`;
+    if (budget > header.length + 3) return `${header}\n${compact(details.primary, budget - header.length - 1)}`;
+    if (budget > 9) {
+      const name = compact(profile.characterName, Math.min(12, Math.floor((budget - 4) / 3))) || '角色';
+      return `[${name}]\n${compact(details.primary, budget - name.length - 3)}`;
+    }
+    return compact(details.primary, budget);
+  }
+  let remaining = budget - header.length - 1 - primary.length;
+  const fit = (line) => {
+    if (!line || line.length + 1 > remaining) return '';
+    remaining -= line.length + 1;
+    return line;
+  };
+  const current = fit(details.current);
+  const blindspot = fit(details.blindspot);
+  const coping = details.copingSummary && fit(`调节与防御：${details.copingSummary}。`);
+  const narrative = fit(details.narrativeHint && `叙事暗线：${details.narrativeHint}。`);
+  const boundary = fit(`生态与表现边界：${details.boundary}。`);
+  const action = coping ? `${primary}${coping.slice('调节与防御：'.length)}` : primary;
+  return [header, current, blindspot, action, narrative, boundary].filter(Boolean).join('\n');
+}
+
+export function buildDirectorPrompt(profile, options = {}) {
+  return compilePrompt(profile, options, directorDetails(profile, options));
+}
+
+export function buildLivePreview(profile, options = {}) {
+  const details = directorDetails(profile, options);
+  const { summaryBadge, dominantLabel, activeSchema, topBlindspot, triggeredCaps, copingSummary } = details;
+  return {
+    summaryBadge, dominantLabel, activeSchema, topBlindspot, triggeredCaps, copingSummary,
+    previewLines: [details.current, details.blindspot, details.primary, copingSummary, details.narrativeHint, details.boundary].filter(Boolean),
+    promptPreview: compilePrompt(profile, options, details),
+  };
+}
