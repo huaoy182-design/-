@@ -211,7 +211,7 @@ export function buildBootstrapPsychMetricsPrompt(characterName, primaryLoreText)
       '{',
       `  "layer1_temperament": { "bas": 0-100, "bis": 0-100, "fffs": 0-100, "surgency": 0-100, "negativeAffectivity": 0-100, "effortfulControl": 0-100, "stimulusNotes": "简述奖赏/威胁敏感特点" },`,
       '  "layer2_traits": { "hexaco": { "honestyHumility": 0-100, "emotionality": 0-100, "extraversion": 0-100, "agreeableness": 0-100, "conscientiousness": 0-100, "openness": 0-100 }, "traitExpressionNotes": "简述核心特质外显特点" },',
-      `  "layer3_adaptations": { "attachment": { "anxiety": 0-100, "avoidance": 0-100 }, "ipc": { "agency": -100到100, "communion": -100到100 }, "schwartz": { "opennessVsConservation": -100到100, "transcendenceVsEnhancement": -100到100, "priorityValues": ["核心价值1","核心价值2"] }, "implicitMotives": { "nAch": 0-100, "nPow": 0-100, "nAff": 0-100, "explicitVsImplicitGap": "嘴上说与潜意识的差异" }, "capsRules": [{ "ifCueText": "若遭遇某情境", "cueTags": ["${EVENT_CUE_TYPES.slice(0, 4).join('"|"')}"], "thenBehaviorText": "则会触发的具体反应", "weight": 0.5-1.0, "threshold": 30-70 }], "schemas": [{ "schemaType": "从 ${YOUNG_SCHEMA_TYPES.slice(0, 8).join('/')} 等选择", "coreBeliefText": "底层核心信念", "cueTags": ["rejection"], "activation": 10-70 }], "grossRegulation": { "preferredStage": "${GROSS_STAGE_KEYS.join('|')}", "habitNote": "情绪调节习惯" }, "vaillantDefenses": { "primaryLevel": "${VAILLANT_LEVEL_KEYS.join('|')}", "mechanisms": ["防御机制"], "triggerNote": "触发条件" } },`,
+      `  "layer3_adaptations": { "attachment": { "anxiety": 0-100, "avoidance": 0-100 }, "ipc": { "agency": -100到100, "communion": -100到100 }, "schwartz": { "opennessVsConservation": -100到100, "transcendenceVsEnhancement": -100到100, "priorityValues": ["核心价值1","核心价值2"] }, "implicitMotives": { "nAch": 0-100, "nPow": 0-100, "nAff": 0-100, "explicitVsImplicitGap": "嘴上说与潜意识的差异" }, "capsRules": [{ "ifCueText": "若遭遇某情境", "cueTags": ["${EVENT_CUE_TYPES.slice(0, 4).join('"|"')}"], "thenBehaviorText": "则会触发的具体反应", "weight": 55-95, "threshold": 30-70 }], "schemas": [{ "schemaType": "从 ${YOUNG_SCHEMA_TYPES.slice(0, 8).join('/')} 等选择", "coreBeliefText": "底层核心信念", "cueTags": ["rejection"], "activation": 10-70 }], "grossRegulation": { "preferredStage": "${GROSS_STAGE_KEYS.join('|')}", "habitNote": "情绪调节习惯" }, "vaillantDefenses": { "primaryLevel": "${VAILLANT_LEVEL_KEYS.join('|')}", "mechanisms": ["防御机制"], "triggerNote": "触发条件" } },`,
       '  "lots": { "records": [{ "source": "L|O|T|S", "reporter": "来源", "construct": "维度", "score": null, "text": "证据简述" }] }',
       '}',
     ].join('\n'),
@@ -357,15 +357,16 @@ export function mergeSocialNetworkUpdates(existingNetwork, incomingList, options
       continue;
     }
 
-    const cDelta = Number.isFinite(Number(raw.closenessDelta)) ? clamp(Number(raw.closenessDelta), -15, 15, 0) : 0;
-    const tDelta = Number.isFinite(Number(raw.tensionDelta)) ? clamp(Number(raw.tensionDelta), -15, 15, 0) : 0;
-    const nextCloseness = Number.isFinite(Number(raw.closeness))
+    const hasNum = (v) => v !== null && v !== undefined && v !== '' && Number.isFinite(Number(v));
+    const cDelta = hasNum(raw.closenessDelta) ? clamp(Number(raw.closenessDelta), -15, 15, 0) : 0;
+    const tDelta = hasNum(raw.tensionDelta) ? clamp(Number(raw.tensionDelta), -15, 15, 0) : 0;
+    const nextCloseness = hasNum(raw.closeness)
       ? Number(raw.closeness)
       : (prev ? prev.closeness : 50) + cDelta;
-    const nextTension = Number.isFinite(Number(raw.tension))
+    const nextTension = hasNum(raw.tension)
       ? Number(raw.tension)
       : (prev ? prev.tension : 20) + tDelta;
-    const nextPower = Number.isFinite(Number(raw.powerBalance))
+    const nextPower = hasNum(raw.powerBalance)
       ? Number(raw.powerBalance)
       : (prev ? prev.powerBalance : 0);
 
@@ -669,7 +670,7 @@ export function buildLiveProjectionPrompt(profile, recentMessages = []) {
 export function extractLocalCasualMemory(recentMessages) {
   const msgs = Array.isArray(recentMessages) ? recentMessages : [];
   const lastUser = msgs.slice().reverse().find((m) => m?.role === 'user');
-  const text = String(messageText(lastUser) ?? '').trim();
+  const text = extractStoryProse(String(messageText(lastUser) ?? '')).trim();
   if (text.length < 6) return '';
   const sentences = (text.match(/[^。！？.!?\r\n]+[。！？.!?]?/g) || [text]).map((s) => s.trim()).filter(Boolean);
   const hit = sentences.find((s) =>
@@ -703,7 +704,7 @@ export function estimateLocalTurnEvent(profile, recentMessages) {
   const messages = Array.isArray(recentMessages) ? recentMessages : [];
   const latest = messages[messages.length - 1];
   const rawLatestText = String(messageText(latest) ?? '').trim();
-  const latestText = extractStoryProse(rawLatestText) || rawLatestText;
+  const latestText = extractStoryProse(rawLatestText).trim();
   if (!latestText) return { cues: [], summary: '', lotsRecords: [] };
 
   // 优先定位直接提及或属于该角色的句子，使同一轮对话中不同角色按各自处境产生差异化线索强度

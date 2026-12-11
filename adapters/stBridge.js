@@ -147,11 +147,17 @@ export function getRecentMessages(limit = 8) {
           ? msg.content.trim()
           : '';
     if (!text) continue;
+    const parsedTs =
+      typeof msg.send_date === 'number' && Number.isFinite(msg.send_date)
+        ? msg.send_date
+        : typeof msg.send_date === 'string' && msg.send_date.trim()
+          ? Date.parse(msg.send_date) || 0
+          : 0;
     out.push({
       role: msg.is_user === true ? 'user' : 'assistant',
       name: typeof msg.name === 'string' ? msg.name.trim() : '',
       content: text,
-      timestamp: typeof msg.send_date === 'number' ? msg.send_date : Date.now(),
+      timestamp: parsedTs,
     });
   }
   return out.reverse();

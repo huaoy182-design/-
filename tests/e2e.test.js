@@ -576,4 +576,171 @@ describe('PsycheAtlas 心象图谱端到端闭环与静态架构守卫验收', (
       }
     }
   });
+
+  it('7. AST 级全仓库作用域守卫（no-undef）：杜绝任何未定义变量或函数引用（ReferenceError）', async () => {
+    const { parseAst } = await import('rollup/parseAst');
+    const GLOBALS = new Set([
+      'Array', 'Boolean', 'Date', 'Error', 'EvalError', 'Function', 'Infinity', 'JSON', 'Map', 'Math',
+      'NaN', 'Number', 'Object', 'Promise', 'Proxy', 'RangeError', 'ReferenceError', 'Reflect', 'RegExp',
+      'Set', 'String', 'Symbol', 'SyntaxError', 'TypeError', 'URIError', 'WeakMap', 'WeakSet', 'BigInt',
+      'Intl', 'Uint8Array', 'ArrayBuffer', 'DataView', 'Float32Array', 'Int32Array',
+      'console', 'setTimeout', 'clearTimeout', 'setInterval', 'clearInterval', 'queueMicrotask',
+      'structuredClone', 'isNaN', 'isFinite', 'parseFloat', 'parseInt', 'encodeURIComponent',
+      'decodeURIComponent', 'encodeURI', 'decodeURI', 'undefined', 'globalThis',
+      'window', 'document', 'navigator', 'location', 'localStorage', 'sessionStorage', 'indexedDB',
+      'IDBKeyRange', 'fetch', 'AbortController', 'AbortSignal', 'URL', 'URLSearchParams', 'Blob',
+      'File', 'FileReader', 'Headers', 'Request', 'Response', 'HTMLElement', 'HTMLInputElement',
+      'HTMLSelectElement', 'HTMLTextAreaElement', 'HTMLButtonElement', 'Event', 'CustomEvent',
+      'MutationObserver', 'requestAnimationFrame', 'cancelAnimationFrame', 'getComputedStyle',
+      'confirm', 'alert', 'prompt', 'atob', 'btoa', 'performance',
+    ]);
+
+    const jsFiles = [resolve(ROOT_DIR, 'boot.js'), resolve(ROOT_DIR, 'index.js')];
+    for (const dirName of ['core', 'adapters', 'ui']) {
+      const fullDir = resolve(ROOT_DIR, dirName);
+      for (const entry of readdirSync(fullDir, { withFileTypes: true })) {
+        if (entry.isFile() && extname(entry.name) === '.js') {
+          jsFiles.push(resolve(fullDir, entry.name));
+        }
+      }
+    }
+
+    const collectPattern = (pat, set) => {
+      if (!pat) return;
+      if (pat.type === 'Identifier') set.add(pat.name);
+      else if (pat.type === 'AssignmentPattern') collectPattern(pat.left, set);
+      else if (pat.type === 'RestElement') collectPattern(pat.argument, set);
+      else if (pat.type === 'ArrayPattern') pat.elements.forEach((e) => collectPattern(e, set));
+      else if (pat.type === 'ObjectPattern') {
+        pat.properties.forEach((p) => collectPattern(p.type === 'RestElement' ? p.argument : p.value, set));
+      }
+    };
+
+    const undefHits = [];
+    for (const file of jsFiles) {
+      const rel = relative(ROOT_DIR, file).replace(/\\/g, '/');
+      const code = readFileSync(file, 'utf8');
+      const ast = parseAst(code);
+      const scopes = [new Set(GLOBALS)];
+      const pushScope = () => scopes.push(new Set());
+      const popScope = () => scopes.pop();
+      const isDefined = (name) => scopes.some((s) => s.has(name));
+
+      const hoistBlock = (stmts, fnScope) => {
+        if (!Array.isArray(stmts)) return;
+        for (const s of stmts) {
+          if (!s) continue;
+          if (s.type === 'ImportDeclaration') s.specifiers.forEach((sp) => scopes[0].add(sp.local.name));
+          else if (s.type === 'ExportNamedDeclaration' && s.declaration) hoistBlock([s.declaration], fnScope);
+          else if (s.type === 'ExportDefaultDeclaration' && s.declaration?.id) scopes[scopes.length - 1].add(s.declaration.id.name);
+          else if (s.type === 'FunctionDeclaration' && s.id) scopes[scopes.length - 1].add(s.id.name);
+          else if (s.type === 'ClassDeclaration' && s.id) scopes[scopes.length - 1].add(s.id.name);
+          else if (s.type === 'VariableDeclaration') {
+            const target = s.kind === 'var' ? fnScope : scopes[scopes.length - 1];
+            s.declarations.forEach((d) => collectPattern(d.id, target));
+          }
+        }
+      };
+
+      const walk = (node, fnScope) => {
+        if (!node || typeof node !== 'object') return;
+        switch (node.type) {
+          case 'Program':
+            hoistBlock(node.body, scopes[0]);
+            node.body.forEach((s) => walk(s, scopes[0]));
+            return;
+          case 'BlockStatement':
+            pushScope();
+            hoistBlock(node.body, fnScope);
+            node.body.forEach((s) => walk(s, fnScope));
+            popScope();
+            return;
+          case 'FunctionDeclaration':
+          case 'FunctionExpression':
+          case 'ArrowFunctionExpression': {
+            pushScope();
+            const curFn = scopes[scopes.length - 1];
+            if (node.id && node.type === 'FunctionExpression') curFn.add(node.id.name);
+            curFn.add('arguments');
+            node.params.forEach((p) => { collectPattern(p, curFn); walk(p, curFn); });
+            if (node.body.type === 'BlockStatement') {
+              hoistBlock(node.body.body, curFn);
+              node.body.body.forEach((s) => walk(s, curFn));
+            } else {
+              walk(node.body, curFn);
+            }
+            popScope();
+            return;
+          }
+          case 'ForStatement':
+          case 'ForInStatement':
+          case 'ForOfStatement':
+            pushScope();
+            if (node.init?.type === 'VariableDeclaration') {
+              const t = node.init.kind === 'var' ? fnScope : scopes[scopes.length - 1];
+              node.init.declarations.forEach((d) => collectPattern(d.id, t));
+            }
+            if (node.left?.type === 'VariableDeclaration') {
+              const t = node.left.kind === 'var' ? fnScope : scopes[scopes.length - 1];
+              node.left.declarations.forEach((d) => collectPattern(d.id, t));
+            }
+            walk(node.init, fnScope); walk(node.test, fnScope); walk(node.update, fnScope);
+            walk(node.left, fnScope); walk(node.right, fnScope); walk(node.body, fnScope);
+            popScope();
+            return;
+          case 'CatchClause':
+            pushScope();
+            if (node.param) collectPattern(node.param, scopes[scopes.length - 1]);
+            walk(node.body, fnScope);
+            popScope();
+            return;
+          case 'VariableDeclarator':
+            walk(node.init, fnScope);
+            return;
+          case 'MemberExpression':
+            walk(node.object, fnScope);
+            if (node.computed) walk(node.property, fnScope);
+            return;
+          case 'Property':
+          case 'MethodDefinition':
+            if (node.computed) walk(node.key, fnScope);
+            walk(node.value, fnScope);
+            return;
+          case 'ImportDeclaration':
+          case 'ExportAllDeclaration':
+          case 'MetaProperty':
+          case 'BreakStatement':
+          case 'ContinueStatement':
+            return;
+          case 'ExportNamedDeclaration':
+            walk(node.declaration, fnScope);
+            return;
+          case 'ExportDefaultDeclaration':
+            walk(node.declaration, fnScope);
+            return;
+          case 'LabeledStatement':
+            walk(node.body, fnScope);
+            return;
+          case 'AssignmentPattern':
+            walk(node.right, fnScope);
+            return;
+          case 'Identifier':
+            if (!isDefined(node.name)) {
+              const line = code.slice(0, node.start).split('\n').length;
+              undefHits.push(`${rel}:${line} -> ${node.name}`);
+            }
+            return;
+          default:
+            for (const k of Object.keys(node)) {
+              if (k === 'type' || k === 'start' || k === 'end') continue;
+              const v = node[k];
+              if (Array.isArray(v)) v.forEach((x) => walk(x, fnScope));
+              else if (v && typeof v === 'object' && v.type) walk(v, fnScope);
+            }
+        }
+      };
+      walk(ast, scopes[0]);
+    }
+    expect(undefHits, `发现未定义变量/函数: ${undefHits.join(', ')}`).toEqual([]);
+  });
 });

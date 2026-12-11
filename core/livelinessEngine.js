@@ -133,7 +133,10 @@ export function selectAddressTerm(profile, moodInfo) {
   }
 
   const eligible = ladder.filter((item) => rap.intimacy >= clamp(item.minIntimacy, 0, 100, 0));
-  const pool = eligible.length > 0 ? eligible : [ladder[0]];
+  if (eligible.length === 0) {
+    return { term: '', when: '', line: '' };
+  }
+  const pool = eligible;
 
   let chosen = pool[0];
   let bestScore = -Infinity;
@@ -484,10 +487,13 @@ export function buildLivelinessTurnPlan(profile, chatLiveliness, settings, optio
   const nowMs = typeof options.nowMs === 'number' && Number.isFinite(options.nowMs) ? options.nowMs : Date.now();
   const nextTurn = options.isSwipe ? Math.max(1, chatLive.turnIndex) : chatLive.turnIndex + 1;
 
+  const cleanRecentText = String(options.recentText || '')
+    .replace(/<(?:think|thinking|inner_thought|state|status|details|summary|UpdateVariable|script|style)\b[^>]*>[\s\S]*?<\/(?:think|thinking|inner_thought|state|status|details|summary|UpdateVariable|script|style)>/gi, '\n')
+    .replace(/```[\s\S]*?```/g, '\n');
   const moodInfo = deriveMoodTag(profile);
   const sceneContext = detectSceneContext({
     worldText: options.worldText || '',
-    recentText: options.recentText || '',
+    recentText: cleanRecentText,
     stateTension: profile?.layer3_adaptations?.state?.tension,
     worldTagOverride: liveCfg.worldTagOverride || 'auto',
     fallbackWorldTag: chatLive?.worldPrimitivesMeta?.worldTag || profile?.localizedPrimitivesMeta?.worldTag || '',

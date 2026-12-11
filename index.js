@@ -89,7 +89,7 @@ import {
 import { forceOpenAndResetModal, mountFloatingModal, resetFloatingOrbPosition } from './ui/floatingModal.js';
 import { mountSettingsDrawer } from './ui/settingsDrawer.js';
 
-const UI_VERSION = '2.0.6';
+const UI_VERSION = '2.1.0';
 
 function makeTurnEventId(lastMsg) {
   const raw = String(lastMsg?.content || '');
@@ -168,7 +168,6 @@ function notifyListeners() {
 
 export function getRuntimeSnapshot() {
   const chatIdentity = getCurrentChatIdentity();
-  runtime.currentChatKey = chatIdentity.chatKey;
   return {
     initialized: runtime.initialized,
     settings: normalizeSettings(runtime.settings),
@@ -253,13 +252,29 @@ async function runSplitAIBootstrap(settings, characterName, primaryLore, related
   const errors = [];
   let okParts = 0;
 
+  const unwrapObj = (obj) => {
+    if (!isPlainObject(obj)) return null;
+    if (isPlainObject(obj.profile) && !obj.immutableCore && !obj.layer1_temperament) return obj.profile;
+    if (isPlainObject(obj.data) && !obj.immutableCore && !obj.layer1_temperament) return obj.data;
+    if (isPlainObject(obj.result) && !obj.immutableCore && !obj.layer1_temperament) return obj.result;
+    return obj;
+  };
+
   if (r1.ok) {
     const p1 = safeParseJson(r1.content);
-    if (p1.ok && isPlainObject(p1.data)) {
-      Object.assign(combined, p1.data);
+    const d1 = p1.ok ? unwrapObj(p1.data) : null;
+    const hasP1Content =
+      Boolean(d1) &&
+      (Boolean(d1.immutableCore) ||
+        isPlainObject(d1.layer4_narrative) ||
+        isPlainObject(d1.layer5_ecology5p) ||
+        Array.isArray(d1.socialNetwork) ||
+        isPlainObject(d1.rapport));
+    if (hasP1Content) {
+      Object.assign(combined, d1);
       okParts += 1;
     } else {
-      errors.push(`底色/叙事/关系网解析失败(${p1.error || '非JSON'})`);
+      errors.push(`底色/叙事/关系网解析失败(${p1.error || '返回空对象'})`);
     }
   } else if (r1.error) {
     errors.push(`底色/叙事/关系网：${r1.error}`);
@@ -267,14 +282,21 @@ async function runSplitAIBootstrap(settings, characterName, primaryLore, related
 
   if (r2.ok) {
     const p2 = safeParseJson(r2.content);
-    if (p2.ok && isPlainObject(p2.data)) {
-      if (isPlainObject(p2.data.layer1_temperament)) combined.layer1_temperament = p2.data.layer1_temperament;
-      if (isPlainObject(p2.data.layer2_traits)) combined.layer2_traits = p2.data.layer2_traits;
-      if (isPlainObject(p2.data.layer3_adaptations)) combined.layer3_adaptations = p2.data.layer3_adaptations;
-      if (isPlainObject(p2.data.lots)) combined.lots = p2.data.lots;
+    const d2 = p2.ok ? unwrapObj(p2.data) : null;
+    const hasP2Content =
+      Boolean(d2) &&
+      (isPlainObject(d2.layer1_temperament) ||
+        isPlainObject(d2.layer2_traits) ||
+        isPlainObject(d2.layer3_adaptations) ||
+        isPlainObject(d2.lots));
+    if (hasP2Content) {
+      if (isPlainObject(d2.layer1_temperament)) combined.layer1_temperament = d2.layer1_temperament;
+      if (isPlainObject(d2.layer2_traits)) combined.layer2_traits = d2.layer2_traits;
+      if (isPlainObject(d2.layer3_adaptations)) combined.layer3_adaptations = d2.layer3_adaptations;
+      if (isPlainObject(d2.lots)) combined.lots = d2.lots;
       okParts += 1;
     } else {
-      errors.push(`心理参数解析失败(${p2.error || '非JSON'})`);
+      errors.push(`心理参数解析失败(${p2.error || '返回空对象'})`);
     }
   } else if (r2.error) {
     errors.push(`心理参数：${r2.error}`);
@@ -370,7 +392,11 @@ export async function bootstrapCharacter(characterKeyOverride = null, force = fa
       source = 'local';
     }
 
-    const merged = payload ? applyFiveLayerBootstrap(profile, payload, { now: nowMs, source }) : profile;
+    // 重新读取最新档案合并，防止等待 AI 期间用户的手动锁定/编辑被旧快照覆盖
+    const latestProfile = (await hasCharacterProfile(targetKey, chatKey))
+      ? await getCharacterProfile(targetKey, { chatKey })
+      : profile;
+    const merged = payload ? applyFiveLayerBootstrap(latestProfile, payload, { now: nowMs, source }) : latestProfile;
     if (!merged.liveProjection?.manualOverride) {
       const proj = synthesizeLiveProjection(merged);
       merged.liveProjection = {
@@ -963,7 +989,7 @@ export async function runPostTurnEvaluation() {
               p.characterKey.toLowerCase() === rawKey.toLowerCase() ||
               p.characterName.toLowerCase() === rawKey.toLowerCase(),
           );
-          const target = matched || (unlockedPresent.length === 1 ? unlockedPresent[0] : null);
+          const target = matched || (!rawKey && unlockedPresent.length === 1 ? unlockedPresent[0] : null);
           if (!target) continue;
           aiEventMap.set(target.characterKey, {
             eventId: turnEventId,
@@ -1035,6 +1061,10 @@ export async function runPostTurnEvaluation() {
       }
 
       const stepRes = stepPsycheTurn(prof, ev, { now: nowMs, source: ev.source });
+      if (stepRes.skippedDuplicate) {
+        names.push(prof.characterName);
+        continue;
+      }
       const nextProf = stepRes.profile;
       if (Array.isArray(ev.socialNetworkDelta) && ev.socialNetworkDelta.length > 0) {
         nextProf.layer5_ecology5p = {
@@ -1046,15 +1076,17 @@ export async function runPostTurnEvaluation() {
           ),
         };
       }
-      const synth = synthesizeLiveProjection(nextProf, { lastStepReport: stepRes.report });
-      const tagThought = pIdx === 0 && parsedTag.found ? parsedTag.thought : '';
-      nextProf.liveProjection = {
-        innerThought: tagThought || ev.innerThought || synth.innerThought,
-        nextBehavior: ev.nextBehavior || synth.nextBehavior,
-        updatedAt: nowMs,
-        source: tagThought || ev.innerThought || ev.nextBehavior ? 'ai' : 'local',
-        manualOverride: false,
-      };
+      if (!prof.liveProjection?.manualOverride) {
+        const synth = synthesizeLiveProjection(nextProf, { lastStepReport: stepRes });
+        const tagThought = pIdx === 0 && parsedTag.found ? parsedTag.thought : '';
+        nextProf.liveProjection = {
+          innerThought: tagThought || ev.innerThought || synth.innerThought,
+          nextBehavior: ev.nextBehavior || synth.nextBehavior,
+          updatedAt: nowMs,
+          source: tagThought || ev.innerThought || ev.nextBehavior ? 'ai' : 'local',
+          manualOverride: false,
+        };
+      }
       const saved = await saveCharacterProfile(prof.characterKey, nextProf, capturedChatKey);
       syncLiveInjectionIfActive(saved);
       names.push(saved.characterName);
@@ -1190,10 +1222,14 @@ export async function resynthesizeLiveProjection(characterKey, chatKeyOverride =
     }
   }
 
-  const fallback = synthesizeLiveProjection(current);
+  // 重新读取最新档案，只覆盖 liveProjection，绝不撤销等待期间的性格底色锁或其他手动编辑
+  const latest = (await hasCharacterProfile(key, chatKey))
+    ? await getCharacterProfile(key, { chatKey })
+    : current;
+  const fallback = synthesizeLiveProjection(latest);
   const nextProf = normalizeCharacterProfile(
     {
-      ...current,
+      ...latest,
       liveProjection: {
         innerThought: (innerThought || fallback.innerThought).slice(0, 320),
         nextBehavior: (nextBehavior || fallback.nextBehavior).slice(0, 320),
@@ -1201,7 +1237,7 @@ export async function resynthesizeLiveProjection(characterKey, chatKeyOverride =
         source,
         manualOverride: false,
       },
-      meta: { ...current.meta, updatedAt: Math.max(current.meta.updatedAt, nowMs) },
+      meta: { ...latest.meta, updatedAt: Math.max(latest.meta.updatedAt, nowMs) },
     },
     { chatKey, now: nowMs },
   );

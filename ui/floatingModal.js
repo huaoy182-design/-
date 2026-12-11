@@ -94,7 +94,11 @@ function bindMobileSafeTap(target, handler) {
   if (!target || typeof target.addEventListener !== 'function' || typeof handler !== 'function') return;
   if (target.classList) target.classList.add('pa-tap');
   target.addEventListener('click', (e) => {
-    handler(e);
+    Promise.resolve()
+      .then(() => handler(e))
+      .catch((err) => {
+        console.warn('[PsycheAtlas] UI handler error:', err);
+      });
   });
 }
 
@@ -934,13 +938,18 @@ export function mountFloatingModal(controller) {
   const btnAddCaps = /** @type {HTMLButtonElement} */ (el('button', 'pa-btn pa-btn-primary', '＋ 添加 CAPS 规则'));
   btnAddCaps.type = 'button';
   bindMobileSafeTap(btnAddCaps, () => {
-    if (!inpCapsIf.value.trim() || !inpCapsThen.value.trim()) return;
+    const ifText = inpCapsIf.value.trim();
+    const thenText = inpCapsThen.value.trim();
+    if (!ifText || !thenText) return;
+    const newId = createId('caps');
+    inpCapsIf.value = '';
+    inpCapsThen.value = '';
     mutateSelected((d) => {
       d.layer3_adaptations.capsRules.push({
-        id: createId('caps'),
-        ifCueText: inpCapsIf.value.trim(),
+        id: newId,
+        ifCueText: ifText,
         cueTags: [],
-        thenBehaviorText: inpCapsThen.value.trim(),
+        thenBehaviorText: thenText,
         weight: 70,
         threshold: 60,
         cooldownTurns: 2,
@@ -948,8 +957,6 @@ export function mountFloatingModal(controller) {
         active: false,
       });
     }, false);
-    inpCapsIf.value = '';
-    inpCapsThen.value = '';
   });
   capsCard.appendChild(capsListBox);
   capsCard.appendChild(inpCapsIf);
@@ -972,17 +979,20 @@ export function mountFloatingModal(controller) {
   const btnAddSchema = /** @type {HTMLButtonElement} */ (el('button', 'pa-btn pa-btn-primary', '＋ 添加图式'));
   btnAddSchema.type = 'button';
   bindMobileSafeTap(btnAddSchema, () => {
-    if (!inpSchemaBelief.value.trim()) return;
+    const schemaType = selSchemaType.value;
+    const beliefText = inpSchemaBelief.value.trim();
+    if (!beliefText) return;
+    const newId = createId('sch');
+    inpSchemaBelief.value = '';
     mutateSelected((d) => {
       d.layer3_adaptations.schemas.push({
-        id: createId('sch'),
-        schemaType: selSchemaType.value,
-        coreBeliefText: inpSchemaBelief.value.trim(),
+        id: newId,
+        schemaType,
+        coreBeliefText: beliefText,
         cueTags: [],
         activation: 25,
       });
     }, false);
-    inpSchemaBelief.value = '';
   });
   schemaCard.appendChild(schemaListBox);
   schemaCard.appendChild(selSchemaType);
@@ -997,15 +1007,16 @@ export function mountFloatingModal(controller) {
   loreRebtn.type = 'button';
   const loreStatusBanner = el('div', 'pa-status-banner pa-hidden', '');
   bindMobileSafeTap(loreRebtn, async () => {
-    if (!selectedCharKey) return;
+    const targetKeyAtStart = selectedCharKey;
+    if (!targetKeyAtStart) return;
     loreRebtn.disabled = true;
     const origText = loreRebtn.textContent;
     loreRebtn.textContent = '⏳ 正在双通道调用 AI 比对世界书并填表…';
     loreStatusBanner.className = 'pa-status-banner';
     loreStatusBanner.textContent = '⏳ 正在读取世界书词条并并行解析性格底色、叙事5P、微系统社会网络与心理参数…';
     try {
-      const res = await controller.bootstrapCharacter(selectedCharKey, true);
-      if (res?.profile) {
+      const res = await controller.bootstrapCharacter(targetKeyAtStart, true);
+      if (res?.profile && selectedCharKey === targetKeyAtStart) {
         draftProfile = normalizeCharacterProfile(res.profile);
         renderDetail();
       }
@@ -1401,9 +1412,21 @@ export function mountFloatingModal(controller) {
     }
   });
   bindMobileSafeTap(btnApplyProjNow, async () => {
-    if (!selectedCharKey) return;
-    saveManualProjection();
-    await controller.applyManualInjectionNow(selectedCharKey);
+    const targetKeyAtStart = selectedCharKey;
+    if (!targetKeyAtStart) return;
+    const thoughtVal = txtInnerThought.value.trim().slice(0, 320);
+    const behVal = txtNextBehavior.value.trim().slice(0, 320);
+    await controller.updateCharacterFromUI(targetKeyAtStart, (d) => {
+      d.liveProjection = {
+        innerThought: thoughtVal,
+        nextBehavior: behVal,
+        updatedAt: Date.now(),
+        source: 'manual',
+        manualOverride: true,
+      };
+      return d;
+    });
+    await controller.applyManualInjectionNow(targetKeyAtStart);
     showToast('已保存内心想法与行为表现并写入下一句指令', 'ok');
     await refreshPhone();
   });

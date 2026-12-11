@@ -347,12 +347,14 @@ export function normalizeTraits(raw) {
 /** @param {unknown} raw */
 export function normalizeCapsRule(raw) {
   const src = isPlainObject(raw) ? raw : {};
+  const rawW = Number(src.weight);
+  const scaledWeight = Number.isFinite(rawW) && rawW > 0 && rawW <= 1 ? rawW * 100 : src.weight;
   return {
     id: typeof src.id === 'string' && src.id.trim() ? src.id.trim() : createId('caps'),
     ifCueText: typeof src.ifCueText === 'string' ? src.ifCueText.trim().slice(0, 160) : '',
     cueTags: normalizeStringArray(src.cueTags, 8),
     thenBehaviorText: typeof src.thenBehaviorText === 'string' ? src.thenBehaviorText.trim().slice(0, 180) : '',
-    weight: round1(clamp(src.weight, 0, 100, 60)),
+    weight: round1(clamp(scaledWeight, 0, 100, 60)),
     threshold: round1(clamp(src.threshold, 10, 95, 60)),
     cooldownTurns: Math.round(clamp(src.cooldownTurns, 0, 10, 2)),
     lastTriggeredTurn: Math.round(clamp(src.lastTriggeredTurn, -100, 1000000, -10)),
@@ -483,12 +485,14 @@ export function normalizeNarrative(raw) {
         .filter((s) => s.title || s.narrativeText)
     : [];
 
-  const sequenceTone = Object.prototype.hasOwnProperty.call(NARRATIVE_TONES, src.sequenceTone)
-    ? src.sequenceTone
-    : 'unencoded';
-  const themeFocus = Object.prototype.hasOwnProperty.call(NARRATIVE_THEMES, src.themeFocus)
-    ? src.themeFocus
-    : 'unencoded';
+  const sequenceTone =
+    typeof src.sequenceTone === 'string' && Object.prototype.hasOwnProperty.call(NARRATIVE_TONES, src.sequenceTone)
+      ? src.sequenceTone
+      : 'unencoded';
+  const themeFocus =
+    typeof src.themeFocus === 'string' && Object.prototype.hasOwnProperty.call(NARRATIVE_THEMES, src.themeFocus)
+      ? src.themeFocus
+      : 'unencoded';
 
   return {
     nuclearScenes,
@@ -771,8 +775,8 @@ export function normalizeRapport(raw) {
   };
 }
 
-/** @param {unknown} raw @param {string} [chatKey='default_chat'] */
-export function normalizeChatLiveliness(raw, chatKey = 'default_chat') {
+/** @param {unknown} raw @param {string} [chatKey] */
+export function normalizeChatLiveliness(raw, chatKey = undefined) {
   const src = isPlainObject(raw) ? raw : {};
   const rawImp = isPlainObject(src.impulse) ? src.impulse : {};
   const log = Array.isArray(rawImp.log)

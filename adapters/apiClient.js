@@ -157,8 +157,12 @@ export async function callAtlasLLM(rawSettings, messages, options = {}) {
     } catch {
       return { ok: false, content: '', error: '接口返回了非 JSON 响应体' };
     }
-    const content = data?.choices?.[0]?.message?.content ?? data?.choices?.[0]?.text ?? '';
-    return { ok: true, content: typeof content === 'string' ? content : '', error: null };
+    const rawContent = data?.choices?.[0]?.message?.content ?? data?.choices?.[0]?.text ?? '';
+    const content = typeof rawContent === 'string' ? rawContent : '';
+    if (!content.trim()) {
+      return { ok: false, content: '', error: '接口返回 HTTP 200 但模型未返回有效文本内容' };
+    }
+    return { ok: true, content, error: null };
   } catch (err) {
     return { ok: false, content: '', error: diagnoseApiError(err, null, '') };
   }
