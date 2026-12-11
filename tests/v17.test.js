@@ -5,8 +5,9 @@ import { syncLongTermAffectFromSources } from '../core/affectSyncEngine.js';
 import { stepPsycheTurn } from '../core/adaptationEngine.js';
 import { buildDirectorPrompt } from '../core/directorBuilder.js';
 import { clearMemoryBackend, getCharacterProfile, listAllCharacters } from '../adapters/storageIdb.js';
-import { getCurrentChatKey } from '../adapters/stBridge.js';
+import { findWorldInfoForCharacter, getCurrentChatKey } from '../adapters/stBridge.js';
 import {
+  bootstrapCharacter,
   ensureCharacterProfile,
   initPsycheAtlas,
   psycheAtlasIntercept,
@@ -140,5 +141,72 @@ describe('PsycheAtlas v1.7 真名过滤闸门 + 长期情感底色双轨同步�
     await psycheAtlasIntercept(mockChat, 4096, () => {}, 'normal');
     expect(injected[injected.length - 1]).toContain('好感81');
     expect(injected[injected.length - 1]).toContain('黑化值12');
+  });
+
+  it('4. 世界书主次词条隔离防串人：母亲词条 keys 含女儿名时，绝不把母亲性格/创伤混入女儿底色与叙事', async () => {
+    const mockEntries = [
+      {
+        bookName: '家族人物志',
+        uid: '1',
+        comment: '人物详情：苏灿灿',
+        keys: ['苏灿灿'],
+        keysecondary: [],
+        content: '苏灿灿是活泼女儿，性格热情开朗、正直守信。',
+        constant: false,
+      },
+      {
+        bookName: '家族人物志',
+        uid: '2',
+        comment: '柳如烟（苏灿灿的母亲）',
+        keys: ['柳如烟', '苏灿灿', '母亲'],
+        keysecondary: [],
+        content: '柳如烟是苏灿灿的母亲，性格易怒焦虑、寡言冷淡，早年曾遭遇严重背叛阴影。',
+        constant: false,
+      },
+    ];
+
+    const split = findWorldInfoForCharacter('苏灿灿', mockEntries);
+    expect(split.primaryEntries.map((e) => e.uid)).toEqual(['1']);
+    expect(split.relatedEntries.map((e) => e.uid)).toEqual(['2']);
+    expect(split.primaryLoreText).toContain('热情开朗');
+    expect(split.primaryLoreText).not.toContain('易怒焦虑');
+
+    // 端到端建档验收：女儿苏灿灿只吃主词条，绝不沾染母亲的「易怒焦虑/寡言/背叛」
+    globalThis.SillyTavern = {
+      getContext: () => ({
+        characterId: 0,
+        chatId: 'mother_daughter_iso_chat',
+        getCurrentChatId: () => 'mother_daughter_iso_chat',
+        name2: '家族物语',
+        characters: [{ name: '家族物语', avatar: 'fam.png', description: '' }],
+        world_info: { globalSelect: ['家族人物志'] },
+        loadWorldInfo: async () => ({
+          entries: {
+            '1': { uid: 1, key: ['苏灿灿'], comment: '人物详情：苏灿灿', content: '苏灿灿性格热情开朗、正直守信。' },
+            '2': { uid: 2, key: ['柳如烟', '苏灿灿', '母亲'], comment: '柳如烟（苏灿灿的母亲）', content: '柳如烟是苏灿灿的母亲，性格易怒焦虑、寡言冷淡，早年遭遇背叛阴影。' },
+          },
+        }),
+        chat: [],
+        extension_prompt_types: { IN_CHAT: 1 },
+        extension_prompt_roles: { SYSTEM: 0 },
+        setExtensionPrompt: () => {},
+        event_types: {},
+        eventSource: { on() {}, off() {} },
+      }),
+    };
+
+    await updateSettings(createDefaultSettings({ api: { baseUrl: '', apiKey: '', model: '' } }));
+    await initPsycheAtlas();
+    const chatKey = getCurrentChatKey();
+    await ensureCharacterProfile('苏灿灿', '苏灿灿', { readWorldInfo: false });
+
+    const res = await bootstrapCharacter('苏灿灿', true);
+    expect(res.ok).toBe(true);
+    expect(res.message).toContain('已隔离 1 条关联他人词条防串人');
+
+    const su = await getCharacterProfile('苏灿灿', { chatKey });
+    expect(su.layer2_traits.hexaco.extraversion).toBeGreaterThanOrEqual(70);
+    expect(su.layer2_traits.hexaco.emotionality).toBe(50); // 未被母亲「易怒焦虑」污染
+    expect(su.immutableCore.summary).not.toMatch(/易怒|寡言|背叛|母亲/);
   });
 });

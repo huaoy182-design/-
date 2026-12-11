@@ -458,8 +458,74 @@ export async function loadAllActiveWorldInfoEntries() {
   return report.entries;
 }
 
+const COMMENT_META_PREFIX_RE =
+  /^(?:人物详情|角色详情|人物介绍|角色介绍|人物设定|角色设定|人物档案|角色档案|人物简介|角色简介|NPC档案|NPC设定|人物|角色|NPC)[\s:：\-—_·|/]+/i;
+const RELATION_OF_TARGET_RE =
+  /(?:的|之)?(?:母亲|父亲|妈妈|爸爸|娘亲|爹爹|母|父|哥哥|姐姐|弟弟|妹妹|师父|师尊|师傅|师兄|师姐|师弟|师妹|徒弟|妻子|丈夫|夫人|女儿|儿子|闺蜜|好友|朋友|敌人|宿敌|上司|下属|侍女|丫鬟|保镖|管家)$/;
+const OTHER_KINSHIP_TITLE_RE =
+  /^(?:母亲|父亲|妈妈|爸爸|娘亲|爹爹|母后|父皇|师父|师尊|师傅|掌门|长老|宗主|.+母|.+父|.+的(?:母亲|父亲|妈妈|爸爸|师父|师尊|哥哥|姐姐|弟弟|妹妹|女儿|儿子|闺蜜|朋友))$/;
+
+function stripCommentPrefix(raw) {
+  let s = String(raw || '').trim();
+  for (let i = 0; i < 3; i += 1) {
+    const next = s.replace(COMMENT_META_PREFIX_RE, '').trim();
+    if (next === s) break;
+    s = next;
+  }
+  return s.replace(/^[【\[\(（]+|[】\]\)）]+$/g, '').trim();
+}
+
 /**
- * 按新出现的人物名与别名，在全部世界书条目中精准比对并筛选出属于该人物的设定文本。
+ * 判定某条世界书词条对于目标人物来说是「本人主词条（primary）」还是「关联他人词条（related）」。
+ * 彻底防止母亲词条（keys 含女儿名）或「XX的母亲」把他人性格/创伤混入本人底色与叙事身份！
+ */
+function classifyWorldEntryOwnership(entry, namesLow) {
+  const rawComment = String(entry.comment || '').trim();
+  const cleanComment = stripCommentPrefix(rawComment);
+  const commentLow = cleanComment.toLowerCase();
+  const keysLow = (entry.keys || []).map((k) => String(k || '').trim().toLowerCase()).filter(Boolean);
+  const firstKeyLow = keysLow[0] || '';
+
+  // 1) 若标题形如「苏灿灿的母亲」「柳如烟（苏灿灿的母亲）」，明确归属他人 -> related
+  for (const nm of namesLow) {
+    if (commentLow.includes(nm)) {
+      const idx = commentLow.indexOf(nm);
+      const after = commentLow.slice(idx + nm.length).replace(/[）\)\s]+/g, '');
+      const before = commentLow.slice(0, idx).replace(/[（\(\s]+/g, '');
+      if (RELATION_OF_TARGET_RE.test(after) || (before.length >= 2 && /[（\(]/.test(cleanComment))) {
+        return 'related';
+      }
+      // 标题就是本人名（或「苏灿灿·丹修」这类本人附注）-> primary
+      if (commentLow === nm || commentLow.startsWith(nm)) {
+        return 'primary';
+      }
+    }
+  }
+
+  // 2) 若标题明显是另一个人名/亲属称谓（不含目标人物名），直接归类为关联他人词条 -> related
+  if (cleanComment && !namesLow.some((nm) => commentLow.includes(nm))) {
+    if (OTHER_KINSHIP_TITLE_RE.test(cleanComment) || /^[\u4e00-\u9fa5A-Za-z·]{2,6}$/.test(cleanComment)) {
+      return 'related';
+    }
+  }
+
+  // 3) 若主关键词 keys[0] 直接命中目标人物名 -> primary；若 keys[0] 是别人、目标人物只是排在后面的副触发词 -> related
+  if (firstKeyLow) {
+    if (namesLow.some((nm) => firstKeyLow === nm)) return 'primary';
+    if (keysLow.slice(1).some((k) => namesLow.some((nm) => k === nm || (nm.length >= 2 && k.includes(nm))))) {
+      return 'related';
+    }
+  }
+
+  // 4) 兜底：若标题未指明别人且内容里目标人物高频作为主语出现，仍归为 primary，否则 related
+  return 'related';
+}
+
+/**
+ * 按新出现的人物名与别名，在全部世界书条目中精准比对并拆分：
+ * - `primaryEntries`：属于该人物本人的核心设定词条（性格底色与第1~4层唯一依据）；
+ * - `relatedEntries`：属于关联他人（如母亲/师父/朋友）的词条，仅用于第5层人际生态参考，严禁串人！
+ *
  * @param {string} characterName
  * @param {Array<any>} allEntries
  * @param {string[]} [aliases=[]]
@@ -473,10 +539,20 @@ export function findWorldInfoForCharacter(characterName, allEntries, aliases = [
     ),
   );
   if (names.length === 0 || !Array.isArray(allEntries) || allEntries.length === 0) {
-    return { matchedEntries: [], combinedLoreText: '', matchedBooks: [] };
+    return {
+      matchedEntries: [],
+      primaryEntries: [],
+      relatedEntries: [],
+      primaryLoreText: '',
+      relatedLoreText: '',
+      combinedLoreText: '',
+      matchedBooks: [],
+    };
   }
 
-  const scored = [];
+  const scoredPrimary = [];
+  const scoredRelated = [];
+
   for (const entry of allEntries) {
     const commentLow = (entry.comment || '').toLowerCase();
     const keysLow = (entry.keys || []).map((k) => k.toLowerCase());
@@ -495,23 +571,39 @@ export function findWorldInfoForCharacter(characterName, allEntries, aliases = [
       if (nm.length >= 2 && contentLow.includes(nm)) score += 1;
     }
     if (score > 0) {
-      scored.push({ entry, score });
+      const ownership = classifyWorldEntryOwnership(entry, names);
+      if (ownership === 'primary') scoredPrimary.push({ entry, score });
+      else scoredRelated.push({ entry, score });
     }
   }
 
-  scored.sort((a, b) => b.score - a.score);
-  const top = scored.slice(0, 12).map((x) => x.entry);
-  const matchedBooks = Array.from(new Set(top.map((e) => e.bookName)));
-  const combinedLoreText = top
-    .map((e) => `【世界书:${e.bookName} / ${e.comment || e.keys.join(',')}】\n${e.content}`)
-    .join('\n\n')
-    .slice(0, 8500);
+  scoredPrimary.sort((a, b) => b.score - a.score);
+  scoredRelated.sort((a, b) => b.score - a.score);
 
-  return { matchedEntries: top, combinedLoreText, matchedBooks };
+  const primaryEntries = scoredPrimary.slice(0, 8).map((x) => x.entry);
+  const relatedEntries = scoredRelated.slice(0, 4).map((x) => x.entry);
+  const matchedEntries = [...primaryEntries, ...relatedEntries];
+  const matchedBooks = Array.from(new Set(matchedEntries.map((e) => e.bookName)));
+
+  const fmtEntry = (e) => `【世界书:${e.bookName} / ${e.comment || e.keys.join(',')}】\n${e.content}`;
+  const primaryLoreText = primaryEntries.map(fmtEntry).join('\n\n').slice(0, 7000);
+  const relatedLoreText = relatedEntries.map(fmtEntry).join('\n\n').slice(0, 1500);
+  const combinedLoreText = [primaryLoreText, relatedLoreText].filter(Boolean).join('\n\n').slice(0, 8500);
+
+  return {
+    matchedEntries,
+    primaryEntries,
+    relatedEntries,
+    primaryLoreText,
+    relatedLoreText,
+    combinedLoreText,
+    matchedBooks,
+  };
 }
 
 /**
- * 纯世界书比对读取指定人物设定文本（绝不读取酒馆角色卡 description/personality/scenario）。
+ * 纯世界书比对读取指定人物设定文本（绝不读取酒馆角色卡 description/personality/scenario，
+ * 且严格隔离本人主词条与关联他人词条防止串人）。
  */
 export async function readCharacterLoreText(options = {}) {
   const targetName = typeof options.characterName === 'string' ? options.characterName.trim() : '';
@@ -524,7 +616,11 @@ export async function readCharacterLoreText(options = {}) {
 
   return {
     characterName: queryName,
-    rawText: worldMatch.combinedLoreText.slice(0, 9000),
+    rawText: worldMatch.primaryLoreText || worldMatch.combinedLoreText.slice(0, 9000),
+    primaryText: worldMatch.primaryLoreText,
+    relatedText: worldMatch.relatedLoreText,
+    primaryCount: worldMatch.primaryEntries.length,
+    relatedCount: worldMatch.relatedEntries.length,
     matchedWorldCount: worldMatch.matchedEntries.length,
     matchedBooks: worldMatch.matchedBooks,
     totalWorldEntries: allWorldEntries.length,

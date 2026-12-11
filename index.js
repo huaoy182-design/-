@@ -81,7 +81,7 @@ import {
 import { forceOpenAndResetModal, mountFloatingModal, resetFloatingOrbPosition } from './ui/floatingModal.js';
 import { mountSettingsDrawer } from './ui/settingsDrawer.js';
 
-const UI_VERSION = '1.9.0';
+const UI_VERSION = '1.9.1';
 
 const runtime = {
   initialized: false,
@@ -232,9 +232,11 @@ export async function bootstrapCharacter(characterKeyOverride = null, force = fa
       typeof extraContext?.dialogueExcerpt === 'string' && extraContext.dialogueExcerpt.trim()
         ? `【出场对话摘录】\n${extraContext.dialogueExcerpt.trim()}`
         : '';
-    const combinedText = [lore?.rawText || '', excerpt].filter(Boolean).join('\n\n').slice(0, 9000);
+    // 严格只用本人主词条（primaryText）提取性格底色与第1~4层，关联他人词条（relatedText）单独隔离防串人！
+    const primaryLore = [lore?.primaryText || '', excerpt].filter(Boolean).join('\n\n').slice(0, 7500);
+    const relatedLore = (lore?.relatedText || '').slice(0, 1500);
 
-    if (!combinedText) {
+    if (!primaryLore && !relatedLore) {
       const savedPlain = await saveCharacterProfile(targetKey, profile, chatKey);
       syncLiveInjectionIfActive(savedPlain);
       runtime.statusMessage =
@@ -255,7 +257,11 @@ export async function bootstrapCharacter(characterKeyOverride = null, force = fa
     let source = 'local';
 
     if (settings.api.baseUrl && settings.api.model) {
-      const msgs = buildFiveLayerBootstrapPrompt(profile.characterName || lore.characterName, combinedText);
+      const msgs = buildFiveLayerBootstrapPrompt(
+        profile.characterName || lore.characterName,
+        primaryLore,
+        relatedLore,
+      );
       const llmRes = await callAtlasLLM(settings, msgs, { timeoutMs: 26000, maxTokens: 1600 });
       if (llmRes.ok) {
         const parsed = safeParseJson(llmRes.content);
@@ -266,12 +272,13 @@ export async function bootstrapCharacter(characterKeyOverride = null, force = fa
       }
     }
 
-    if (!payload) {
-      payload = extractLocalFiveLayerBootstrap(profile.characterName || lore.characterName, combinedText);
+    // 本地离线提取器绝不读取关联他人词条，只从 primaryLore 提取本人特征
+    if (!payload && primaryLore) {
+      payload = extractLocalFiveLayerBootstrap(profile.characterName || lore.characterName, primaryLore);
       source = 'local';
     }
 
-    const merged = applyFiveLayerBootstrap(profile, payload, { now: nowMs, source });
+    const merged = payload ? applyFiveLayerBootstrap(profile, payload, { now: nowMs, source }) : profile;
     if (!merged.liveProjection?.manualOverride) {
       const proj = synthesizeLiveProjection(merged);
       merged.liveProjection = {
@@ -287,7 +294,13 @@ export async function bootstrapCharacter(characterKeyOverride = null, force = fa
     syncLiveInjectionIfActive(saved);
     runtime.lastError = null;
     const bookInfo =
-      lore?.matchedWorldCount > 0 ? `命中 ${lore.matchedWorldCount} 条世界书` : '基于出场对话';
+      lore?.primaryCount > 0
+        ? lore.relatedCount > 0
+          ? `命中主词条 ${lore.primaryCount} 条，已隔离 ${lore.relatedCount} 条关联他人词条防串人`
+          : `命中主词条 ${lore.primaryCount} 条`
+        : lore?.relatedCount > 0
+          ? `无独立主词条，已隔离 ${lore.relatedCount} 条关联他人词条防串人`
+          : '基于出场对话';
     runtime.statusMessage = `已为「${saved.characterName}」完成五层建档（${bookInfo} · ${source === 'ai' ? 'AI解析' : '本地提取'}）`;
     notifyListeners();
 
@@ -296,7 +309,7 @@ export async function bootstrapCharacter(characterKeyOverride = null, force = fa
       getChatLiveliness(chatKey)
         .then((cl) => {
           if (!Array.isArray(cl.worldPrimitives) || cl.worldPrimitives.length === 0) {
-            compileChatWorldPrimitives({ chatKey, loreTextOverride: combinedText }).catch(() => {});
+            compileChatWorldPrimitives({ chatKey, loreTextOverride: primaryLore || relatedLore }).catch(() => {});
           }
         })
         .catch(() => {});
@@ -539,7 +552,7 @@ export async function psycheAtlasIntercept(chat, contextSize, abort, type) {
         if (await hasCharacterProfile(key, chatKey)) continue;
         let prof = await getCharacterProfile(key, { chatKey, characterName: cand.name, characterId: key });
         const matched = findWorldInfoForCharacter(cand.name, worldEntries, cand.aliases);
-        const seedText = [matched.combinedLoreText, cand.dialogueExcerpt].filter(Boolean).join('\n\n');
+        const seedText = [matched.primaryLoreText, cand.dialogueExcerpt].filter(Boolean).join('\n\n');
         if (seedText) {
           const localPayload = extractLocalFiveLayerBootstrap(cand.name, seedText);
           prof = applyFiveLayerBootstrap(prof, localPayload, { now: Date.now(), source: 'local' });
@@ -733,19 +746,20 @@ export async function runPostTurnEvaluation() {
           characterId: key,
         });
         const matched = findWorldInfoForCharacter(cand.name, worldEntries, cand.aliases);
-        const combinedLore = [
-          matched.combinedLoreText,
+        const primaryLore = [
+          matched.primaryLoreText,
           cand.dialogueExcerpt ? `【出场对话摘录】\n${cand.dialogueExcerpt}` : '',
         ]
           .filter(Boolean)
           .join('\n\n')
-          .slice(0, 9000);
+          .slice(0, 7500);
+        const relatedLore = (matched.relatedLoreText || '').slice(0, 1500);
 
         let payload = null;
         /** @type {'ai' | 'local'} */
         let source = 'local';
-        if (combinedLore && settings.api.baseUrl && settings.api.model) {
-          const bootMsgs = buildFiveLayerBootstrapPrompt(cand.name, combinedLore);
+        if ((primaryLore || relatedLore) && settings.api.baseUrl && settings.api.model) {
+          const bootMsgs = buildFiveLayerBootstrapPrompt(cand.name, primaryLore, relatedLore);
           const bootRes = await callAtlasLLM(settings, bootMsgs, { timeoutMs: 24000, maxTokens: 1400 });
           if (bootRes.ok) {
             const p = safeParseJson(bootRes.content);
@@ -755,8 +769,8 @@ export async function runPostTurnEvaluation() {
             }
           }
         }
-        if (!payload && combinedLore) {
-          payload = extractLocalFiveLayerBootstrap(cand.name, combinedLore);
+        if (!payload && primaryLore) {
+          payload = extractLocalFiveLayerBootstrap(cand.name, primaryLore);
           source = 'local';
         }
         if (payload) {
