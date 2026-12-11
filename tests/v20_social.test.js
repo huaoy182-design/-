@@ -5,11 +5,14 @@ import {
   buildBootstrapCoreNarrativePrompt,
   buildBootstrapPsychMetricsPrompt,
   buildFiveLayerBootstrapPrompt,
+  buildTurnEvaluationPrompt,
+  estimateLocalTurnEvent,
   extractLocalFiveLayerBootstrap,
   hasActivePresenceInProse,
   mergeSocialNetworkUpdates,
   safeParseJson,
 } from '../core/aiExtractor.js';
+import { stepPsycheTurn } from '../core/adaptationEngine.js';
 import { findWorldInfoForCharacter } from '../adapters/stBridge.js';
 import { buildDirectorPrompt } from '../core/directorBuilder.js';
 
@@ -152,5 +155,24 @@ describe('v2.0.0 微系统社会关系网络（Social Network）验收', () => {
     expect(merged.immutableCore.summary).toContain('表里反差极大');
     expect(merged.layer5_ecology5p.socialNetwork.length).toBe(1);
     expect(merged.layer5_ecology5p.socialNetwork[0].targetName).toBe('林夫人');
+  });
+
+  it('8. v2.0.4 LOTS 自动更新：嘴硬/口是心非自动配对 S 与 O 触发 D=S-O 认知盲区并注入导演提示词', () => {
+    const base = createDefaultCharacterProfile({ characterKey: 'su', characterName: '苏灿灿' });
+    base.layer3_adaptations.state.tension = 58;
+
+    const turnPrompt = buildTurnEvaluationPrompt([base], [{ role: 'assistant', name: '苏灿灿', content: '苏灿灿冷哼一声：“我才没有生气，随便你。”' }]);
+    expect(turnPrompt[0].content).toContain('D=S-O');
+
+    const localEv = estimateLocalTurnEvent(base, [
+      { role: 'assistant', name: '苏灿灿', content: '苏灿灿别过脸冷声道：“我没事，才没有在意，别管我。”' },
+    ]);
+    expect(localEv.lotsRecords.some((r) => r.source === 'S' && r.score !== null)).toBe(true);
+    expect(localEv.lotsRecords.some((r) => r.source === 'O' && r.score !== null)).toBe(true);
+
+    const stepped = stepPsycheTurn(base, { ...localEv, eventId: 'evt_lots_1' }, { now: 2000, source: 'local' });
+    expect(stepped.profile.lots.discrepancies.length).toBeGreaterThanOrEqual(1);
+    const out = buildDirectorPrompt(stepped.profile, { maxChars: 1600 });
+    expect(out).toContain('内外反差');
   });
 });

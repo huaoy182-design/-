@@ -88,7 +88,7 @@ import {
 import { forceOpenAndResetModal, mountFloatingModal, resetFloatingOrbPosition } from './ui/floatingModal.js';
 import { mountSettingsDrawer } from './ui/settingsDrawer.js';
 
-const UI_VERSION = '2.0.3';
+const UI_VERSION = '2.0.4';
 
 const runtime = {
   initialized: false,
@@ -98,6 +98,7 @@ const runtime = {
   activeCharacterKey: null,
   activeProfile: null,
   lastInjectedPrompt: '',
+  lastInjectionMeta: null,
   lastLivelinessTrace: null,
   statusMessage: 'PsycheAtlas 心象图谱已就绪（按当前聊天自动隔离，初始名录为空）',
   lastError: null,
@@ -162,6 +163,7 @@ export function getRuntimeSnapshot() {
     activeCharacterKey: runtime.activeCharacterKey,
     activeProfile: runtime.activeProfile ? normalizeCharacterProfile(runtime.activeProfile) : null,
     lastInjectedPrompt: runtime.lastInjectedPrompt,
+    lastInjectionMeta: runtime.lastInjectionMeta,
     lastLivelinessTrace: runtime.lastLivelinessTrace,
     statusMessage: runtime.statusMessage,
     lastError: runtime.lastError,
@@ -189,8 +191,16 @@ function syncLiveInjectionIfActive(savedProfile) {
     maxChars: runtime.settings.maxPromptChars,
     recentText,
   });
-  injectDirectorPrompt(promptText, 1);
+  const injectedOk = injectDirectorPrompt(promptText, 1);
   runtime.lastInjectedPrompt = promptText;
+  runtime.lastInjectionMeta = {
+    ok: injectedOk,
+    chars: promptText.length,
+    targets: [savedProfile.characterName],
+    depth: 1,
+    injectedAt: Date.now(),
+    trigger: 'sync',
+  };
 }
 
 /**
@@ -757,8 +767,16 @@ export async function psycheAtlasIntercept(chat, contextSize, abort, type) {
       impulsePrompt: livePlan.impulse?.promptLine || '',
       turnIndex: livePlan.turnIndex || chatLive.turnIndex,
     };
-    injectDirectorPrompt(promptText, 1);
+    const injectedOk = injectDirectorPrompt(promptText, 1);
     runtime.lastInjectedPrompt = promptText;
+    runtime.lastInjectionMeta = {
+      ok: injectedOk,
+      chars: promptText.length,
+      targets: targets.map((t) => t.characterName),
+      depth: 1,
+      injectedAt: nowMs,
+      trigger: 'intercept',
+    };
     runtime.statusMessage = `已随本轮消息注入「${targets.map((t) => t.characterName).join('、')}」五层心理与活人感指令`;
     runtime.lastError = null;
     notifyListeners();
@@ -803,7 +821,7 @@ export async function runPostTurnEvaluation() {
           ),
         );
         const discMsgs = buildNewCharacterDiscoveryPrompt(recentMessages, allKnown, candidateNames);
-        const discRes = await callAtlasLLM(settings, discMsgs, { maxTokens: 500 });
+        const discRes = await callAtlasLLM(settings, discMsgs, { maxTokens: 800, useJsonMode: false });
         if (discRes.ok) {
           const parsed = safeParseJson(discRes.content);
           if (parsed.ok && isPlainObject(parsed.data) && Array.isArray(parsed.data.newCharacters)) {
@@ -905,7 +923,7 @@ export async function runPostTurnEvaluation() {
     let extractedCasualMem = '';
     if (unlockedPresent.length > 0 && settings.api.baseUrl && settings.api.model) {
       const msgs = buildTurnEvaluationPrompt(unlockedPresent, recentMessages);
-      const llmRes = await callAtlasLLM(settings, msgs, { maxTokens: 1200 });
+      const llmRes = await callAtlasLLM(settings, msgs, { maxTokens: 1800, useJsonMode: false });
       if (llmRes.ok) {
         const parsed = safeParseJson(llmRes.content);
         if (parsed.ok && isPlainObject(parsed.data) && typeof parsed.data.casualMemory === 'string') {
@@ -1125,8 +1143,16 @@ export async function applyManualInjectionNow(characterKey) {
   const promptText = settings.enabled
     ? buildDirectorPrompt(prof, { maxChars: settings.maxPromptChars })
     : '';
-  injectDirectorPrompt(promptText, 1);
+  const injectedOk = injectDirectorPrompt(promptText, 1);
   runtime.lastInjectedPrompt = promptText;
+  runtime.lastInjectionMeta = {
+    ok: injectedOk,
+    chars: promptText.length,
+    targets: [prof.characterName],
+    depth: 1,
+    injectedAt: Date.now(),
+    trigger: 'manual',
+  };
   runtime.statusMessage = `⚡ 已将「${prof.characterName}」当前五层画像写入下一轮提示词`;
   notifyListeners();
   return promptText;
@@ -1271,6 +1297,7 @@ export function resetAtlasRuntimeForTests() {
   runtime.activeCharacterKey = null;
   runtime.activeProfile = null;
   runtime.lastInjectedPrompt = '';
+  runtime.lastInjectionMeta = null;
   runtime.lastLivelinessTrace = null;
   runtime.lastError = null;
   runtime.statusMessage = 'PsycheAtlas 心象图谱已就绪（按当前聊天自动隔离，初始名录为空）';

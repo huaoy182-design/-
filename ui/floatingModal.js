@@ -634,6 +634,8 @@ export function mountFloatingModal(controller) {
   btnToggleRaw.style.fontSize = '11px';
   previewHead.appendChild(btnToggleRaw);
   previewCard.appendChild(previewHead);
+  const injectStatusBanner = el('div', 'pa-status-banner', '⏳ 等待发送消息时自动随输入注入主模型（depth=1）');
+  previewCard.appendChild(injectStatusBanner);
   const previewLinesBox = el('div', 'pa-stack');
   previewLinesBox.style.gap = '4px';
   const rawPromptPre = el('pre', 'pa-code-preview pa-hidden', '');
@@ -1910,7 +1912,21 @@ export function mountFloatingModal(controller) {
     for (const line of preview.previewLines) {
       previewLinesBox.appendChild(el('div', 'pa-preview-line', line));
     }
-    rawPromptPre.textContent = preview.promptPreview;
+    const snapNow = controller.getRuntimeSnapshot();
+    const meta = snapNow?.lastInjectionMeta;
+    if (meta && meta.chars > 0) {
+      const dt = new Date(meta.injectedAt || Date.now());
+      const ts = `${String(dt.getHours()).padStart(2, '0')}:${String(dt.getMinutes()).padStart(2, '0')}:${String(dt.getSeconds()).padStart(2, '0')}`;
+      const targetStr = Array.isArray(meta.targets) && meta.targets.length > 0 ? meta.targets.join('、') : p.characterName;
+      injectStatusBanner.className = `pa-status-banner ${meta.ok ? 'pa-status-ok' : 'pa-status-err'}`;
+      injectStatusBanner.textContent = meta.ok
+        ? `✅ 已随输入注入主模型（深度${meta.depth} · ${meta.chars}字 · ${targetStr} · ${ts}）`
+        : `⚠️ 提示词已生成（${meta.chars}字），但酒馆 setExtensionPrompt 接口未就绪`;
+    } else {
+      injectStatusBanner.className = 'pa-status-banner';
+      injectStatusBanner.textContent = '⏳ 准备就绪：你发送下一条消息时会自动在生成前注入主模型（深度1）';
+    }
+    rawPromptPre.textContent = snapNow?.lastInjectedPrompt || preview.promptPreview;
 
     const locks = p.manualLocks || { characterLocked: false, lockedPaths: [] };
     const lockSet = new Set(locks.lockedPaths || []);
