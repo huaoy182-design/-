@@ -41,6 +41,8 @@ import {
   estimateLocalTurnEvent,
   extractLocalCasualMemory,
   extractLocalFiveLayerBootstrap,
+  extractStoryProse,
+  hasActivePresenceInProse,
   isLikelyNonPersonName,
   isValidPersonalName,
   mergeWorldLocalizedPrimitives,
@@ -81,7 +83,7 @@ import {
 import { forceOpenAndResetModal, mountFloatingModal, resetFloatingOrbPosition } from './ui/floatingModal.js';
 import { mountSettingsDrawer } from './ui/settingsDrawer.js';
 
-const UI_VERSION = '1.9.1';
+const UI_VERSION = '1.9.2';
 
 const runtime = {
   initialized: false,
@@ -187,19 +189,18 @@ function syncLiveInjectionIfActive(savedProfile) {
 }
 
 /**
- * 校验候选新角色是否确实在当前对话正文中出场（严禁把未出场的角色卡或无关世界书人物擅自写入名录）。
+ * 校验候选新角色是否确实在当前对话纯正文中真正在场说话或行动（剥离思考块/状态栏，严禁把路过提及的缺席人物写入名录）。
  */
 function isCandidateEvidencedInDialogue(cand, messages) {
   const name = typeof cand?.name === 'string' ? cand.name.trim() : '';
   if (!name) return false;
   const aliases = Array.isArray(cand?.aliases) ? cand.aliases.filter((a) => typeof a === 'string' && a.trim()) : [];
-  const needles = [name, ...aliases].map((s) => s.toLowerCase());
-  const dialogueText = (Array.isArray(messages) ? messages : [])
-    .map((m) => String(m?.content || ''))
-    .join('\n')
-    .toLowerCase();
-  if (!dialogueText) return false;
-  return needles.some((n) => n.length >= 1 && dialogueText.includes(n));
+  const prose = (Array.isArray(messages) ? messages : [])
+    .map((m) => extractStoryProse(String(m?.content || '')))
+    .filter(Boolean)
+    .join('\n');
+  if (!prose) return false;
+  return hasActivePresenceInProse(name, prose, aliases);
 }
 
 /**

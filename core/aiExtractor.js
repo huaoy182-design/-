@@ -435,8 +435,90 @@ function isPersonWorldEntry(entry) {
   return STRONG_PERSON_CONTENT_RE.test(content);
 }
 
+const NON_PROSE_BLOCK_RE =
+  /<(?:think|thinking|inner_thought|state|status|details|summary|UpdateVariable|script|style)\b[^>]*>[\s\S]*?<\/(?:think|thinking|inner_thought|state|status|details|summary|UpdateVariable|script|style)>/gi;
+const CODE_FENCE_RE = /```[\s\S]*?```/g;
+const STATUS_BAR_LINE_RE =
+  /^\s*(?:【[^】]{1,20}】\s*)?(?:好感度?|信任度?|欲望度?|被掌控度?|依赖度?|亲密度?|黑化值?|醋意值?|HP|MP|时间|地点|当前状态)\s*[:：=]\s*[+-]?\d+/i;
+
 /**
- * 构造「新登场人物自动识别」提示词（完全独立于酒馆角色卡，结合世界书候选词条与最近对话识别新角色）。
+ * 参照 LittleWhiteBox text-filter.js：剥离 <think>、<state>、<status>、<details>、代码块与状态栏行，
+ * 仅保留纯粹的剧情正文（避免状态栏或思考块里提到的缺席人物被误读入库）。
+ * @param {string} rawText
+ */
+export function extractStoryProse(rawText) {
+  let s = String(rawText || '');
+  if (!s.trim()) return '';
+  s = s.replace(NON_PROSE_BLOCK_RE, '\n').replace(CODE_FENCE_RE, '\n');
+  const lines = s
+    .split(/[\r\n]+/)
+    .map((line) => line.trim())
+    .filter((line) => line && !STATUS_BAR_LINE_RE.test(line));
+  return lines.join('\n');
+}
+
+const ACTIVE_ACTION_VERB_RE =
+  /^(?:[^\u4e00-\u9fa5，。！？；：、\n]{0,4})(?:的(?:声音|语气|眼神|目光|眸子|视线|手指|指尖|手|手腕|脸|面颊|嘴角|唇角|眉头|肩|身影|脚步|呼吸|发梢|衣袖|身子|身体|耳根|鼻尖|睫毛)|(?:(?!的)[\u4e00-\u9fa5]){0,12}(?:说|道|问|笑|叹|哼|叫|喊|答|回|嘀咕|开口|低声|轻声|冷声|沉声|柔声|呢喃|反问|打断|走|来|站|坐|看|望|盯|瞥|抬|低|转|伸|拉|握|攥|推|抱|拍|敲|点|摇|皱|挑|咬|红|颤|愣|顿|停|冲|扑|退|闪|挥|拔|拿|递|端|倒|喝|吃|写|翻|睁|闭|靠|凑|迈|起身|坐下|迎|挡|护|拦|扶|接|放|收|甩|扯|挽|捏|按|压|摸|拭|整理|偏头|侧身|点头|摇头|转身|回头|抬头|低头|眨眼|抿唇|勾唇|冷笑|轻笑|苦笑|微笑|笑了|说道|问道|答道|笑道))/;
+
+const MENTION_ONLY_PREFIX_RE =
+  /(?:听说|提起|说到|提到|谈起|聊起|聊到|想起|想到|记得|关于|打听|寻找|去找|想念|念叨|寄给|托人|类似|如同|比不上|比得上|不如|不像|不像那|传闻|据说|听闻)$/;
+
+function escapeRegExp(s) {
+  return String(s || '').replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+/**
+ * 判定人物是否在正文中「真正在场且有实际说话或行动/神态描写」，
+ * 严格排除仅在别人台词里或旁白中被顺口提起、听说、想起的缺席人物。
+ *
+ * @param {string} name
+ * @param {string} proseText - 已经过 extractStoryProse 清洗的纯正文
+ * @param {string[]} [aliases=[]]
+ */
+export function hasActivePresenceInProse(name, proseText, aliases = []) {
+  const prose = String(proseText || '').trim();
+  if (!prose) return false;
+  const needles = Array.from(
+    new Set(
+      [name, ...(Array.isArray(aliases) ? aliases : [])]
+        .map((s) => cleanExtractedCharacterName(s))
+        .filter((s) => s && s.length >= 1),
+    ),
+  );
+  if (needles.length === 0) return false;
+
+  // 1) 行首明确署名发言（如 `【苏灿灿】...` 或 `苏灿灿：...`）
+  for (const nm of needles) {
+    const speakerRe = new RegExp(`(?:^|\\n)\\s*(?:【${escapeRegExp(nm)}】|${escapeRegExp(nm)}\\s*[:：])`);
+    if (speakerRe.test(prose)) return true;
+  }
+
+  // 2) 剥离双引号/直角引号内的台词正文，只检查「旁白叙述层」中该人物是否作为行动/说话主语出现
+  // （若某人只出现在别人的“……”台词里，例如别人说“听说林清雪闭关了”，旁白层完全不会命中！）
+  const narrationOnly = prose
+    .replace(/[“"][^”"\n]*[”"]/g, '，')
+    .replace(/「[^」\n]*」/g, '，')
+    .replace(/『[^』\n]*』/g, '，');
+
+  for (const nm of needles) {
+    const nmRe = new RegExp(escapeRegExp(nm), 'g');
+    let m;
+    while ((m = nmRe.exec(narrationOnly)) !== null) {
+      const idx = m.index;
+      const before = narrationOnly.slice(Math.max(0, idx - 8), idx).trim();
+      const after = narrationOnly.slice(idx + nm.length, idx + nm.length + 30);
+      // 若紧接在「听说/提起/想起/关于」等提及动词之后，视为路过提及而非本人在场行动
+      if (MENTION_ONLY_PREFIX_RE.test(before)) continue;
+      // 检查紧随其后是否接了本人的动作/发言/神态描写
+      if (ACTIVE_ACTION_VERB_RE.test(after)) return true;
+    }
+  }
+
+  return false;
+}
+
+/**
+ * 构造「新登场人物自动识别」提示词（仅喂入清洗后的纯正文，严格只识别真实在场说话/行动的具名人物）。
  * @param {Array<any>} recentMessages
  * @param {Array<any>} knownProfiles
  * @param {string[]} [worldCandidateNames=[]]
@@ -450,7 +532,7 @@ export function buildNewCharacterDiscoveryPrompt(recentMessages, knownProfiles, 
     .map((m) => ({
       role: m?.role || 'assistant',
       name: typeof m?.name === 'string' ? m.name : '',
-      content: String(messageText(m) ?? '').slice(-1200),
+      content: extractStoryProse(String(messageText(m) ?? '')).slice(-1200),
     }))
     .filter((m) => m.content);
 
@@ -458,11 +540,12 @@ export function buildNewCharacterDiscoveryPrompt(recentMessages, knownProfiles, 
     {
       role: 'system',
       content: [
-        '你负责从最近剧情对话中识别「刚刚出场、发言或产生互动、且尚未录入档案」的真实具名人物/NPC（与酒馆角色卡无关）。',
+        '你负责从最近剧情正文中识别「此刻真实在场、且在正文中有实际说话、动作或神态描写、尚未录入档案」的具名人物/NPC（与酒馆角色卡无关）。',
+        '【严格禁止误读缺席人物】：凡是仅在别人台词、回忆、传闻或旁白中被顺口提及/听说/想起/谈论，但本人此刻并未在现场说话或行动的人物，一律不得输出！',
         '严格排除一切非人实体与无名泛称：地点/市集（如坊市）、无名职位头衔（如合欢宗长老、掌门、弟子、侍女）、亲属泛称（如母亲、父亲、师父、师兄）、系统规则（如时间基准）、物品器物（如玉简与日常灵器）、组织势力、玩家/用户本人、已在 existingNames 列表中的人物。',
         '只允许输出拥有具体个人姓名的真实人物（如「苏灿灿」「陆梦」），严禁携带「人物详情」「角色介绍」等标签前缀！',
-        '若世界书候选名（worldCandidateNames）中有人物出现在本轮对话里，优先采用其纯人名并附别名。',
-        '仅返回严格 JSON：{"newCharacters":[{"name":"纯人名","aliases":["别名"],"dialogueExcerpt":"该人物本轮表现简摘"}]}；若无新人物返回 {"newCharacters":[]}。',
+        '若世界书候选名（worldCandidateNames）中有人物在正文中真实说话或行动，优先采用其纯人名并附别名。',
+        '仅返回严格 JSON：{"newCharacters":[{"name":"纯人名","aliases":["别名"],"dialogueExcerpt":"该人物本轮实际说话或行动的正文简摘"}]}；若无新在场人物返回 {"newCharacters":[]}。',
       ].join('\n'),
     },
     {
@@ -483,8 +566,9 @@ export function buildNewCharacterDiscoveryPrompt(recentMessages, knownProfiles, 
 
 /**
  * 纯本地离线兜底的新人物识别器：
- * 1) 优先比对世界书条目的 keys/comment 是否出现在近期对话中（严格过滤非人地点/组织/物品条目，并自动剥离「人物详情」前缀）；
- * 2) 补充识别对话中明确署名的出场角色（如 `【美咲】`、`素秋：`）。
+ * 1) 先用 extractStoryProse 剥离状态栏/思考块，仅分析纯正文；
+ * 2) 比对世界书人物词条时，必须同时通过 hasActivePresenceInProse（正文中真正在场说话/行动），绝不误读顺口提及的人物；
+ * 3) 补充识别对话行首明确署名的出场角色（如 `【苏灿灿】`、`陆梦：`）。
  *
  * @param {Array<any>} recentMessages
  * @param {Array<any>} knownProfiles
@@ -492,8 +576,8 @@ export function buildNewCharacterDiscoveryPrompt(recentMessages, knownProfiles, 
  */
 export function discoverLocalNewCharacters(recentMessages, knownProfiles, worldInfoEntries = []) {
   const msgs = (Array.isArray(recentMessages) ? recentMessages : []).slice(-6);
-  const combinedText = msgs.map((m) => String(messageText(m) ?? '')).join('\n');
-  if (!combinedText.trim()) return [];
+  const proseText = msgs.map((m) => extractStoryProse(String(messageText(m) ?? ''))).filter(Boolean).join('\n');
+  if (!proseText.trim()) return [];
 
   const existingSet = new Set();
   for (const p of Array.isArray(knownProfiles) ? knownProfiles : []) {
@@ -509,7 +593,6 @@ export function discoverLocalNewCharacters(recentMessages, knownProfiles, worldI
     if (isLikelyNonPersonName(clean)) return;
     const low = clean.toLowerCase();
     if (existingSet.has(low) || addedLow.has(low)) return;
-    addedLow.add(low);
     const cleanAliases = Array.from(
       new Set(
         (Array.isArray(aliases) ? aliases : [])
@@ -517,15 +600,18 @@ export function discoverLocalNewCharacters(recentMessages, knownProfiles, worldI
           .filter((a) => a && a.toLowerCase() !== low && !isLikelyNonPersonName(a)),
       ),
     );
+    // 硬性在场校验：必须在纯正文中有实际说话或行动/神态描写，排除路过提及！
+    if (!hasActivePresenceInProse(clean, proseText, cleanAliases)) return;
+    addedLow.add(low);
     found.push({
       name: clean,
       aliases: cleanAliases,
-      dialogueExcerpt: combinedText.slice(-300),
+      dialogueExcerpt: proseText.slice(-300),
     });
   };
 
-  // 1. 优先从世界书人物条目比对当前对话中出现的人物名
-  const textLow = combinedText.toLowerCase();
+  // 1. 优先从世界书人物条目比对当前正文中真正在场说话/行动的人物名
+  const textLow = proseText.toLowerCase();
   for (const entry of Array.isArray(worldInfoEntries) ? worldInfoEntries : []) {
     if (!isPersonWorldEntry(entry)) continue;
     const keys = Array.isArray(entry?.keys) ? entry.keys : [];
@@ -537,7 +623,6 @@ export function discoverLocalNewCharacters(recentMessages, knownProfiles, worldI
     });
     if (hitKey) {
       const cleanHitKey = cleanExtractedCharacterName(hitKey);
-      // 优先采用干净短人名（若 comment 剥离前缀后仍含多余字或较长，优先采用 hitKey）
       const canonical =
         cleanedComment &&
         !isLikelyNonPersonName(cleanedComment) &&
@@ -551,7 +636,7 @@ export function discoverLocalNewCharacters(recentMessages, knownProfiles, worldI
   }
 
   // 2. 补充从对话行首署名识别（如 `【苏晚】` 或 `苏晚：`）
-  const lines = combinedText.split(/[\r\n]+/);
+  const lines = proseText.split(/[\r\n]+/);
   for (const line of lines) {
     const m = /^\s*(?:【([\u4e00-\u9fa5A-Za-z·]{2,10})】|([\u4e00-\u9fa5A-Za-z·]{2,10})\s*[:：])/.exec(line);
     const speaker = m?.[1] || m?.[2];

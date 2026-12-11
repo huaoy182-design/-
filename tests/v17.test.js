@@ -1,6 +1,11 @@
 import { afterEach, describe, expect, it } from 'vitest';
 import { createDefaultCharacterProfile, createDefaultSettings } from '../core/schema.js';
-import { isValidPersonalName } from '../core/aiExtractor.js';
+import {
+  discoverLocalNewCharacters,
+  extractStoryProse,
+  hasActivePresenceInProse,
+  isValidPersonalName,
+} from '../core/aiExtractor.js';
 import { syncLongTermAffectFromSources } from '../core/affectSyncEngine.js';
 import { stepPsycheTurn } from '../core/adaptationEngine.js';
 import { buildDirectorPrompt } from '../core/directorBuilder.js';
@@ -208,5 +213,41 @@ describe('PsycheAtlas v1.7 真名过滤闸门 + 长期情感底色双轨同步�
     expect(su.layer2_traits.hexaco.extraversion).toBeGreaterThanOrEqual(70);
     expect(su.layer2_traits.hexaco.emotionality).toBe(50); // 未被母亲「易怒焦虑」污染
     expect(su.immutableCore.summary).not.toMatch(/易怒|寡言|背叛|母亲/);
+  });
+
+  it('5. 正文在场判定（参照 LittleWhiteBox）：只读取在正文说话/行动的人物，过滤顺口提及、思考块与状态栏里的缺席人物', () => {
+    const rawMsg = [
+      '<think>林清雪还在后山闭关，先不让她出场。</think>',
+      '苏灿灿端起茶杯轻笑一声：“我听说林清雪昨天闭关了，沈墨前两天也刚去坊市采购。”',
+      '旁白里提起叶辰的名字，只是顺口带过。',
+      '<status>【沈墨】好感度：40</status>',
+    ].join('\n');
+
+    const prose = extractStoryProse(rawMsg);
+    expect(prose).not.toContain('<think>');
+    expect(prose).not.toContain('好感度：40');
+
+    // 苏灿灿在正文里真实行动并说话 -> true
+    expect(hasActivePresenceInProse('苏灿灿', prose)).toBe(true);
+    // 林清雪只在思考块与别人台词里被“听说” -> false
+    expect(hasActivePresenceInProse('林清雪', prose)).toBe(false);
+    // 沈墨只在台词与状态栏里出现 -> false
+    expect(hasActivePresenceInProse('沈墨', prose)).toBe(false);
+    // 叶辰只在旁白“提起”里路过提及 -> false
+    expect(hasActivePresenceInProse('叶辰', prose)).toBe(false);
+
+    const worldEntries = [
+      { comment: '苏灿灿', keys: ['苏灿灿'], content: '姓名：苏灿灿，性格热情开朗。' },
+      { comment: '林清雪', keys: ['林清雪'], content: '姓名：林清雪，性格清冷孤傲。' },
+      { comment: '沈墨', keys: ['沈墨'], content: '姓名：沈墨，性格沉稳内敛。' },
+      { comment: '叶辰', keys: ['叶辰'], content: '姓名：叶辰，性格果决。' },
+    ];
+
+    const discovered = discoverLocalNewCharacters(
+      [{ role: 'assistant', name: '仙侠世界', content: rawMsg }],
+      [],
+      worldEntries,
+    );
+    expect(discovered.map((d) => d.name)).toEqual(['苏灿灿']);
   });
 });
