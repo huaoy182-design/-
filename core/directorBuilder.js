@@ -72,7 +72,7 @@ function directorDetails(profile, options) {
     `内外反差：「${compact(topBlindspot.construct, 32)}」自评${topBlindspot.selfScore}、旁观${topBlindspot.otherScore}；${compact(topBlindspot.maskNote, 80)}` : '';
   const primary = extreme ? `先拉开距离、缩短回应；缓过来后再${stance}` : stance;
   const traitNote = compact(profile.layer2_traits.traitExpressionNotes, 56);
-  const coreSummary = compact(profile.immutableCore?.summary, 120);
+  const coreSummary = compact(profile.immutableCore?.summary, 480);
   const motiveGap = compact(profile.layer3_adaptations.implicitMotives?.explicitVsImplicitGap, 56);
   const microEco = compact(profile.layer5_ecology5p.ecology?.microsystem, 44);
   const boundary = ['努力控制' + brake, extreme ? '张力过高时先止损，暂缓复杂解释或重大承诺' : '通过语气和动作表现心理变化',

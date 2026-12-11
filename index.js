@@ -83,7 +83,7 @@ import {
 import { forceOpenAndResetModal, mountFloatingModal, resetFloatingOrbPosition } from './ui/floatingModal.js';
 import { mountSettingsDrawer } from './ui/settingsDrawer.js';
 
-const UI_VERSION = '1.9.2';
+const UI_VERSION = '1.9.3';
 
 const runtime = {
   initialized: false,
@@ -964,7 +964,7 @@ export async function updateCharacterFromUI(characterKey, mutator, options = {})
 export async function confirmImmutableCore(characterKey, summaryText) {
   return updateCharacterFromUI(characterKey, (draft) => {
     draft.immutableCore = {
-      summary: typeof summaryText === 'string' ? summaryText.trim().slice(0, 240) : draft.immutableCore.summary,
+      summary: typeof summaryText === 'string' ? summaryText.trim().slice(0, 1200) : draft.immutableCore.summary,
       locked: true,
       lockedAt: Date.now(),
     };

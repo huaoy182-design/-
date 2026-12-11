@@ -1008,13 +1008,14 @@ export function mountFloatingModal(controller) {
   const coreLockBadge = el('span', 'pa-badge', '待确认');
   coreHead.appendChild(coreLockBadge);
   const txtImmutableCore = /** @type {HTMLTextAreaElement} */ (el('textarea', 'pa-textarea'));
-  txtImmutableCore.placeholder = '用简短几个词或几句话概括基本性格底色与行为方式（如：嘴硬心软、重承诺、冷静克制但护短）…';
+  txtImmutableCore.rows = 6;
+  txtImmutableCore.placeholder = '全面刻画人物性格底色：表里性格与反差、核心价值观与底线、人际/亲密互动模式、说话风格与习惯动作、压力/冲突时的应激反应（宁全勿漏）…';
   txtImmutableCore.addEventListener('change', () => {
     mutateSelected(
       (d) => {
         d.immutableCore = {
           ...(d.immutableCore || { locked: false, lockedAt: null }),
-          summary: txtImmutableCore.value.trim().slice(0, 240),
+          summary: txtImmutableCore.value.trim().slice(0, 1200),
         };
       },
       false,
@@ -1029,7 +1030,7 @@ export function mountFloatingModal(controller) {
     if (!selectedCharKey) return;
     const text = txtImmutableCore.value.trim();
     if (!text) {
-      showToast('请先填写简短的性格底色，再点击确定锁定', 'err');
+      showToast('请先填写性格底色，再点击确定锁定', 'err');
       return;
     }
     btnConfirmCore.disabled = true;

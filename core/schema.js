@@ -794,7 +794,7 @@ export function normalizeImmutableCore(raw) {
       ? Math.floor(src.lockedAt)
       : null;
   return {
-    summary: typeof src.summary === 'string' ? src.summary.trim().slice(0, 240) : '',
+    summary: typeof src.summary === 'string' ? src.summary.trim().slice(0, 1200) : '',
     locked,
     lockedAt,
   };
