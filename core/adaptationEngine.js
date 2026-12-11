@@ -1,6 +1,6 @@
 import {
   clamp, round1, GROSS_STAGES, GROSS_STAGE_KEYS, VAILLANT_LEVEL_KEYS,
-  LIVE_STATE_SPECS, SDT_SPECS, normalizeLots, normalizeHistoryEntry,
+  LIVE_STATE_SPECS, SDT_SPECS, normalizeLots, normalizeHistoryEntry, normalizeRapport,
 } from './schema.js';
 import { computeTraitBiases, evaluateTemperamentResponse, strongestCueIntensity } from './temperamentTrait.js';
 import { evaluateFivePContext, matchCueStrength, recallNarrativeAnchor, summarizeLotsEvidence } from './narrativeLots.js';
@@ -197,8 +197,42 @@ export function stepPsycheTurn(profile, event = {}, options = {}) {
       : round1(clamp(adaptations.ipc.communion + calcCommDelta, -100, 100, 0)),
   };
 
+  const curRapport = normalizeRapport(profile.rapport);
+  const rapDrift = event?.rapportDelta && typeof event.rapportDelta === 'object' ? event.rapportDelta : {};
+  const intimacyDelta = clamp(
+    (rep * 1.4 + autSup * 0.6 - rej * 1.6 - intr * 1.0) + clamp(rapDrift.intimacyDelta, -2, 2, 0),
+    -2,
+    2,
+    0,
+  );
+  const playDelta = clamp(
+    (autSup * 4.5 + rep * 3.0 - rej * 5.0 - intr * 4.0) + clamp(rapDrift.playfulnessDelta, -8, 8, 0),
+    -8,
+    8,
+    0,
+  );
+  const depDelta = clamp(
+    (rep * 1.3 - rej * 1.2 - intr * 0.8) + clamp(rapDrift.dependenceDelta, -2, 2, 0),
+    -2,
+    2,
+    0,
+  );
+  const nextRapport = {
+    ...curRapport,
+    intimacy: isLocked('rapport') || isLocked('rapport.intimacy')
+      ? curRapport.intimacy
+      : round1(clamp(curRapport.intimacy + intimacyDelta, 0, 100, 20)),
+    playfulness: isLocked('rapport') || isLocked('rapport.playfulness')
+      ? curRapport.playfulness
+      : round1(clamp(curRapport.playfulness + playDelta, 0, 100, 40)),
+    dependence: isLocked('rapport') || isLocked('rapport.dependence')
+      ? curRapport.dependence
+      : round1(clamp(curRapport.dependence + depDelta, 0, 100, 20)),
+  };
+
   const stagedProfile = {
     ...profile,
+    rapport: nextRapport,
     layer3_adaptations: { ...adaptations, state: nextState, attachment: nextAttachment, ipc: nextIpc, schemas },
   };
   const capsReport = evaluateCapsRules(stagedProfile, cues, currentTurn);

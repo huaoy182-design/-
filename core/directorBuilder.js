@@ -167,16 +167,52 @@ function compilePrompt(profile, options, details) {
     remaining -= line.length + 1;
     return line;
   };
+
+  const livePlan = options.livelinessPlan && options.livelinessPlan.enabled !== false ? options.livelinessPlan : null;
+  const moodAddrText = livePlan
+    ? [
+        livePlan.moodInfo?.label && `当下气场：${livePlan.moodInfo.label}`,
+        livePlan.addressChoice?.line || '',
+      ]
+        .filter(Boolean)
+        .join('；')
+    : '';
+
+  // 严格按已批准的优先级裁剪：
+  // 1. 不可改底色 > 2. 本轮脉冲冲动 > 3. 情绪标签 + 称呼倾向 > 4. 心声/行为(+标签协议) > 5. 时间感 > 6. 条件反应/当前数值 > 7. 反模板约束 > 8. 叙事暗线/生态边界
   const coreAnchor = fit(details.coreSummary && `核心性格底色（不可违背）：${details.coreSummary}。`);
+  const impulseLine = fit(livePlan?.impulse?.triggered ? livePlan.impulse.promptLine : '');
+  const moodAddrLine = fit(moodAddrText ? `${moodAddrText}。` : '');
   const innerLine = fit(details.effectiveThought && `此时内心想法：${details.effectiveThought}`);
   const nextLine = fit(details.effectiveBehavior && `接下来行为表现：${details.effectiveBehavior}`);
+  const thoughtProtocol = fit(livePlan?.innerThoughtProtocol || '');
+  const timeLine = fit(livePlan?.timeHint?.text ? `${livePlan.timeHint.text}。` : '');
   const current = fit(details.current);
   const blindspot = fit(details.blindspot);
   const coping = details.copingSummary && fit(`调节与防御：${details.copingSummary}。`);
+  const antiTemplate = fit(livePlan?.antiTemplateLine ? `表达自然度：${livePlan.antiTemplateLine}` : '');
   const narrative = fit(details.narrativeHint && `叙事暗线：${details.narrativeHint}。`);
   const boundary = fit(`生态与表现边界：${details.boundary}。`);
   const action = coping ? `${primary}${coping.slice('调节与防御：'.length)}` : primary;
-  return [header, coreAnchor, innerLine, nextLine, current, blindspot, action, narrative, boundary].filter(Boolean).join('\n');
+
+  return [
+    header,
+    coreAnchor,
+    impulseLine,
+    moodAddrLine,
+    innerLine,
+    nextLine,
+    thoughtProtocol,
+    timeLine,
+    current,
+    blindspot,
+    action,
+    antiTemplate,
+    narrative,
+    boundary,
+  ]
+    .filter(Boolean)
+    .join('\n');
 }
 
 export function buildDirectorPrompt(profile, options = {}) {

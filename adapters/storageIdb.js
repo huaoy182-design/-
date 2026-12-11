@@ -12,13 +12,15 @@ import {
   normalizeCharacterKey,
   normalizeCharacterProfile,
   normalizeChatKey,
+  normalizeChatLiveliness,
   normalizeSettings,
 } from '../core/schema.js';
 
 const DB_NAME = 'PsycheAtlasDB';
-const DB_VERSION = 2;
+const DB_VERSION = 3;
 const STORE_CHARACTERS = 'chat_characters';
 const STORE_SETTINGS = 'settings';
+const STORE_LIVELINESS = 'chat_liveliness';
 const SETTINGS_KEY = 'global_settings';
 
 function makeStorageKey(chatKey, characterKey) {
@@ -35,6 +37,8 @@ export function createAtlasStorage() {
   let idbDisabled = false;
   /** @type {Map<string, any>} */
   const memCharacters = new Map();
+  /** @type {Map<string, any>} */
+  const memLiveliness = new Map();
   /** @type {any} */
   let memSettings = null;
 
@@ -61,6 +65,9 @@ export function createAtlasStorage() {
             }
             if (!db.objectStoreNames.contains(STORE_SETTINGS)) {
               db.createObjectStore(STORE_SETTINGS, { keyPath: 'id' });
+            }
+            if (!db.objectStoreNames.contains(STORE_LIVELINESS)) {
+              db.createObjectStore(STORE_LIVELINESS, { keyPath: 'chatKey' });
             }
           };
           req.onsuccess = () => finish(req.result, false);
@@ -263,6 +270,44 @@ export function createAtlasStorage() {
     return normalized;
   }
 
+  async function getChatLiveliness(chatKey = 'default_chat') {
+    const ck = normalizeChatKey(chatKey);
+    const db = await getDb();
+    let rec = null;
+    if (db !== null) {
+      try {
+        rec = await runTx(db, STORE_LIVELINESS, 'readonly', (s) => s.get(ck));
+      } catch {
+        idbDisabled = true;
+        rec = memLiveliness.get(ck) || null;
+      }
+    } else {
+      rec = memLiveliness.get(ck) || null;
+    }
+    if (isPlainObject(rec) && isPlainObject(rec.data)) {
+      return normalizeChatLiveliness(rec.data, ck);
+    }
+    return normalizeChatLiveliness({}, ck);
+  }
+
+  async function saveChatLiveliness(chatKey, data) {
+    const ck = normalizeChatKey(chatKey || data?.chatKey);
+    const normalized = normalizeChatLiveliness(data, ck);
+    const record = { chatKey: ck, updatedAt: Date.now(), data: cloneJson(normalized) };
+    const db = await getDb();
+    if (db !== null) {
+      try {
+        await runTx(db, STORE_LIVELINESS, 'readwrite', (s) => s.put(record));
+      } catch {
+        idbDisabled = true;
+        memLiveliness.set(ck, record);
+      }
+    } else {
+      memLiveliness.set(ck, record);
+    }
+    return normalized;
+  }
+
   async function exportAllBackup() {
     const [characters, settings] = await Promise.all([listAllCharacters(), getSettings()]);
     return JSON.stringify(
@@ -306,6 +351,7 @@ export function createAtlasStorage() {
 
   function clearMemoryBackend() {
     memCharacters.clear();
+    memLiveliness.clear();
     memSettings = null;
   }
 
@@ -315,6 +361,8 @@ export function createAtlasStorage() {
     saveCharacterProfile,
     deleteCharacterProfile,
     listAllCharacters,
+    getChatLiveliness,
+    saveChatLiveliness,
     getSettings,
     saveSettings,
     exportAllBackup,
@@ -329,6 +377,8 @@ export const getCharacterProfile = defaultStorage.getCharacterProfile;
 export const saveCharacterProfile = defaultStorage.saveCharacterProfile;
 export const deleteCharacterProfile = defaultStorage.deleteCharacterProfile;
 export const listAllCharacters = defaultStorage.listAllCharacters;
+export const getChatLiveliness = defaultStorage.getChatLiveliness;
+export const saveChatLiveliness = defaultStorage.saveChatLiveliness;
 export const getSettings = defaultStorage.getSettings;
 export const saveSettings = defaultStorage.saveSettings;
 export const exportAllBackup = defaultStorage.exportAllBackup;

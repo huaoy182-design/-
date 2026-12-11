@@ -19,6 +19,12 @@ import { stepPsycheTurn } from './core/adaptationEngine.js';
 import { recomputeLotsDiscrepancies } from './core/narrativeLots.js';
 import { buildDirectorPrompt, synthesizeLiveProjection } from './core/directorBuilder.js';
 import {
+  appendCasualMemory,
+  buildLivelinessTurnPlan,
+  extractInnerThoughtTag,
+  synthesizeDailyLifeSlice,
+} from './core/livelinessEngine.js';
+import {
   applyFiveLayerBootstrap,
   buildFiveLayerBootstrapPrompt,
   buildNewCharacterDiscoveryPrompt,
@@ -27,6 +33,7 @@ import {
   detectPresentCharacters,
   discoverLocalNewCharacters,
   estimateLocalTurnEvent,
+  extractLocalCasualMemory,
   extractLocalFiveLayerBootstrap,
   isLikelyNonPersonName,
   safeParseJson,
@@ -36,11 +43,13 @@ import {
   deleteCharacterProfile as deleteCharacterStorage,
   exportAllBackup,
   getCharacterProfile,
+  getChatLiveliness,
   getSettings,
   hasCharacterProfile,
   importAllBackup,
   listAllCharacters,
   saveCharacterProfile,
+  saveChatLiveliness,
   saveSettings,
 } from './adapters/storageIdb.js';
 import {
@@ -63,7 +72,7 @@ import {
 import { forceOpenAndResetModal, mountFloatingModal, resetFloatingOrbPosition } from './ui/floatingModal.js';
 import { mountSettingsDrawer } from './ui/settingsDrawer.js';
 
-const UI_VERSION = '1.3.0';
+const UI_VERSION = '1.6.0';
 
 const runtime = {
   initialized: false,
@@ -73,6 +82,7 @@ const runtime = {
   activeCharacterKey: null,
   activeProfile: null,
   lastInjectedPrompt: '',
+  lastLivelinessTrace: null,
   statusMessage: 'PsycheAtlas 心象图谱已就绪（按当前聊天自动隔离，初始名录为空）',
   lastError: null,
   /** @type {Promise<any>} */
@@ -136,6 +146,7 @@ export function getRuntimeSnapshot() {
     activeCharacterKey: runtime.activeCharacterKey,
     activeProfile: runtime.activeProfile ? normalizeCharacterProfile(runtime.activeProfile) : null,
     lastInjectedPrompt: runtime.lastInjectedPrompt,
+    lastLivelinessTrace: runtime.lastLivelinessTrace,
     statusMessage: runtime.statusMessage,
     lastError: runtime.lastError,
   };
@@ -424,17 +435,55 @@ export async function psycheAtlasIntercept(chat, contextSize, abort, type) {
     if (getCurrentChatKey() !== chatKey) return;
 
     const targets = present.slice(0, 2);
+    const nowMs = Date.now();
+    const todayStr = new Date(nowMs).toISOString().slice(0, 10);
+    const primaryTarget = targets[0];
+    if (!primaryTarget.rapport?.lifeSlice?.text || primaryTarget.rapport.lifeSlice.date !== todayStr) {
+      primaryTarget.rapport = {
+        ...primaryTarget.rapport,
+        lifeSlice: synthesizeDailyLifeSlice(primaryTarget, todayStr),
+      };
+    }
+
+    // 多 NPC 同场时每轮最多只给主活跃角色发一次随机脉冲，避免群体同时跑题；重刷(swipe)时自动重掷
+    const chatLive = await getChatLiveliness(chatKey);
+    const livePlan = buildLivelinessTurnPlan(primaryTarget, chatLive, settings, {
+      nowMs,
+      isSwipe: type === 'swipe',
+    });
+    await saveChatLiveliness(chatKey, livePlan.nextChatLiveliness);
+    if (livePlan.addressChoice?.term && livePlan.addressChoice.term !== primaryTarget.rapport?.lastAddressTerm) {
+      primaryTarget.rapport = { ...primaryTarget.rapport, lastAddressTerm: livePlan.addressChoice.term };
+      await saveCharacterProfile(primaryTarget.characterKey, primaryTarget, chatKey);
+    }
+
     const perBudget = Math.floor(settings.maxPromptChars / targets.length);
     const blocks = targets
-      .map((prof) => buildDirectorPrompt(prof, { maxChars: perBudget, recentText }))
+      .map((prof, idx) =>
+        buildDirectorPrompt(prof, {
+          maxChars: perBudget,
+          recentText,
+          livelinessPlan: idx === 0 ? livePlan : { ...livePlan, impulse: { triggered: false, promptLine: '' } },
+        }),
+      )
       .filter(Boolean);
     const promptText = blocks.join('\n\n').slice(0, settings.maxPromptChars);
 
-    runtime.activeCharacterKey = targets[0].characterKey;
-    runtime.activeProfile = targets[0];
+    runtime.activeCharacterKey = primaryTarget.characterKey;
+    runtime.activeProfile = primaryTarget;
+    runtime.lastLivelinessTrace = {
+      characterName: primaryTarget.characterName,
+      moodLabel: livePlan.moodInfo?.label || '',
+      addressTerm: livePlan.addressChoice?.term || '',
+      impulseTriggered: Boolean(livePlan.impulse?.triggered),
+      impulseType: livePlan.impulse?.type || '',
+      impulseLabel: livePlan.impulse?.label || '',
+      impulsePrompt: livePlan.impulse?.promptLine || '',
+      turnIndex: livePlan.turnIndex || chatLive.turnIndex,
+    };
     injectDirectorPrompt(promptText, 1);
     runtime.lastInjectedPrompt = promptText;
-    runtime.statusMessage = `已随本轮消息注入「${targets.map((t) => t.characterName).join('、')}」五层心理画像`;
+    runtime.statusMessage = `已随本轮消息注入「${targets.map((t) => t.characterName).join('、')}」五层心理与活人感指令`;
     runtime.lastError = null;
     notifyListeners();
   } catch (err) {
@@ -574,11 +623,15 @@ export async function runPostTurnEvaluation() {
 
     /** @type {Map<string, any>} */
     const aiEventMap = new Map();
+    let extractedCasualMem = '';
     if (unlockedPresent.length > 0 && settings.api.baseUrl && settings.api.model) {
       const msgs = buildTurnEvaluationPrompt(unlockedPresent, recentMessages);
       const llmRes = await callAtlasLLM(settings, msgs, { maxTokens: 1200 });
       if (llmRes.ok) {
         const parsed = safeParseJson(llmRes.content);
+        if (parsed.ok && isPlainObject(parsed.data) && typeof parsed.data.casualMemory === 'string') {
+          extractedCasualMem = parsed.data.casualMemory.trim();
+        }
         const updates =
           parsed.ok && isPlainObject(parsed.data) && Array.isArray(parsed.data.updates)
             ? parsed.data.updates
@@ -597,6 +650,7 @@ export async function runPostTurnEvaluation() {
             eventId: turnEventId,
             cues: Array.isArray(item.cues) ? item.cues : [],
             adaptationDrift: isPlainObject(item.adaptationDrift) ? item.adaptationDrift : null,
+            rapportDelta: isPlainObject(item.rapportDelta) ? item.rapportDelta : null,
             summary: typeof item.summary === 'string' ? item.summary : '',
             lotsRecords: Array.isArray(item.lotsRecords) ? item.lotsRecords : [],
             innerThought: typeof item.innerThought === 'string' ? item.innerThought.trim() : '',
@@ -609,8 +663,27 @@ export async function runPostTurnEvaluation() {
       }
     }
 
+    // 捕捉用户随口提到的非核心小事，写入当前聊天的随口记忆库供十几轮后随机翻旧账
+    const casualCandidate = extractedCasualMem || extractLocalCasualMemory(recentMessages);
+    if (casualCandidate) {
+      const curLive = await getChatLiveliness(capturedChatKey);
+      const nextLive = appendCasualMemory(curLive, casualCandidate, {
+        turnIndex: curLive.turnIndex,
+        nowMs,
+      });
+      await saveChatLiveliness(capturedChatKey, nextLive);
+    }
+
+    // 若开启 P2 主模型 <inner_thought> 标签模式，从最近一条助手回复里提取内心独白
+    const lastAssistantMsg = recentMessages.slice().reverse().find((m) => m.role === 'assistant');
+    const parsedTag =
+      settings.liveliness?.innerThoughtMode === 'model_tag' && lastAssistantMsg
+        ? extractInnerThoughtTag(lastAssistantMsg.content)
+        : { found: false, thought: '' };
+
     const names = [];
-    for (const prof of present) {
+    for (let pIdx = 0; pIdx < present.length; pIdx += 1) {
+      const prof = present[pIdx];
       if (prof.manualLocks?.characterLocked) {
         names.push(`${prof.characterName}(手动锁定)`);
         continue;
@@ -624,11 +697,12 @@ export async function runPostTurnEvaluation() {
       const stepRes = stepPsycheTurn(prof, ev, { now: nowMs, source: ev.source });
       const nextProf = stepRes.profile;
       const synth = synthesizeLiveProjection(nextProf, { lastStepReport: stepRes.report });
+      const tagThought = pIdx === 0 && parsedTag.found ? parsedTag.thought : '';
       nextProf.liveProjection = {
-        innerThought: ev.innerThought || synth.innerThought,
+        innerThought: tagThought || ev.innerThought || synth.innerThought,
         nextBehavior: ev.nextBehavior || synth.nextBehavior,
         updatedAt: nowMs,
-        source: ev.innerThought || ev.nextBehavior ? 'ai' : 'local',
+        source: tagThought || ev.innerThought || ev.nextBehavior ? 'ai' : 'local',
         manualOverride: false,
       };
       const saved = await saveCharacterProfile(prof.characterKey, nextProf, capturedChatKey);
@@ -797,6 +871,15 @@ export const psycheAtlasController = Object.freeze({
     await forceOpenAndResetModal();
   },
   getAllCharacters: () => listAllCharacters(getCurrentChatKey()),
+  getChatLiveliness: () => getChatLiveliness(getCurrentChatKey()),
+  deleteCasualMemory: async (memId) => {
+    const ck = getCurrentChatKey();
+    const cur = await getChatLiveliness(ck);
+    const next = { ...cur, casualMemories: cur.casualMemories.filter((m) => m.id !== memId) };
+    await saveChatLiveliness(ck, next);
+    notifyListeners();
+    return next;
+  },
   exportBackupJson: () => exportAllBackup(),
   importBackupJson: async (txt) => {
     const r = await importAllBackup(txt);
@@ -846,6 +929,7 @@ export function resetAtlasRuntimeForTests() {
   runtime.activeCharacterKey = null;
   runtime.activeProfile = null;
   runtime.lastInjectedPrompt = '';
+  runtime.lastLivelinessTrace = null;
   runtime.lastError = null;
   runtime.statusMessage = 'PsycheAtlas 心象图谱已就绪（按当前聊天自动隔离，初始名录为空）';
   runtime.listeners.clear();

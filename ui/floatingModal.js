@@ -32,6 +32,7 @@ import {
   round1,
 } from '../core/schema.js';
 import { buildLivePreview, synthesizeLiveProjection } from '../core/directorBuilder.js';
+import { deriveMoodTag, selectAddressTerm } from '../core/livelinessEngine.js';
 import { recomputeLotsDiscrepancies } from '../core/narrativeLots.js';
 
 /** @type {(() => Promise<void>) | null} */
@@ -1295,6 +1296,115 @@ export function mountFloatingModal(controller) {
   );
   detailTabs.projection.body.appendChild(projCard);
 
+  // --- 活人感：关系表现、角色称呼谱、生活切片与本轮脉冲观测 ---
+  const rapCard = el('div', 'pa-card');
+  const rapHead = el('div', 'pa-row-between');
+  rapHead.appendChild(el('span', 'pa-section-title', '✨ 活人感与关系表现'));
+  const moodTagBadge = el('span', 'pa-badge pa-badge-ok', '气场：平稳');
+  rapHead.appendChild(moodTagBadge);
+  const impulseTraceLine = el('div', 'pa-muted', '本轮脉冲：尚未触发');
+
+  const slRapIntimacy = createPrecisionSlider({
+    label: '亲密度（对用户）',
+    min: 0,
+    max: 100,
+    color: '#f472b6',
+    lockPath: 'rapport.intimacy',
+    onValue: (v, deb) => mutateSelected((d) => { d.rapport.intimacy = v; }, deb),
+    onToggleLock: handleToggleLock,
+  });
+  const slRapPlay = createPrecisionSlider({
+    label: '逗弄欲 / 玩心',
+    min: 0,
+    max: 100,
+    color: '#fbbf24',
+    lockPath: 'rapport.playfulness',
+    onValue: (v, deb) => mutateSelected((d) => { d.rapport.playfulness = v; }, deb),
+    onToggleLock: handleToggleLock,
+  });
+  const slRapDep = createPrecisionSlider({
+    label: '依赖 / 黏人倾向',
+    min: 0,
+    max: 100,
+    color: '#a78bfa',
+    lockPath: 'rapport.dependence',
+    onValue: (v, deb) => mutateSelected((d) => { d.rapport.dependence = v; }, deb),
+    onToggleLock: handleToggleLock,
+  });
+
+  const inpLifeSlice = /** @type {HTMLInputElement} */ (el('input', 'pa-input'));
+  inpLifeSlice.type = 'text';
+  inpLifeSlice.placeholder = '今日生活切片（例如：刚在茶楼喝到一杯偏苦的茶…）';
+  inpLifeSlice.addEventListener('change', () => {
+    mutateSelected(
+      (d) => {
+        d.rapport.lifeSlice = {
+          date: new Date().toISOString().slice(0, 10),
+          text: inpLifeSlice.value.trim().slice(0, 180),
+        };
+      },
+      false,
+      { refreshProjection: false },
+    );
+  });
+
+  const addrListBox = el('div', 'pa-stack');
+  const inpAddrTerm = /** @type {HTMLInputElement} */ (el('input', 'pa-input'));
+  inpAddrTerm.type = 'text';
+  inpAddrTerm.placeholder = '称呼（如：学长 / 全名）';
+  const inpAddrWhen = /** @type {HTMLInputElement} */ (el('input', 'pa-input'));
+  inpAddrWhen.type = 'text';
+  inpAddrWhen.placeholder = '适用场景/语气（如：客气拉扯时）';
+  const inpAddrMin = /** @type {HTMLInputElement} */ (el('input', 'pa-input'));
+  inpAddrMin.type = 'number';
+  inpAddrMin.min = '0';
+  inpAddrMin.max = '100';
+  inpAddrMin.placeholder = '最低亲密度 (0-100)';
+  const btnAddAddr = /** @type {HTMLButtonElement} */ (el('button', 'pa-btn pa-btn-full', '＋ 添加角色专属称呼'));
+  btnAddAddr.type = 'button';
+  bindMobileSafeTap(btnAddAddr, () => {
+    const term = inpAddrTerm.value.trim();
+    if (!term) return;
+    const minInt = Number(inpAddrMin.value);
+    mutateSelected(
+      (d) => {
+        d.rapport.addressLadder.push({
+          id: createId('addr'),
+          term: term.slice(0, 24),
+          when: inpAddrWhen.value.trim().slice(0, 80),
+          minIntimacy: Number.isFinite(minInt) ? clamp(minInt, 0, 100, 0) : 0,
+          moods: [],
+        });
+      },
+      false,
+      { refreshProjection: false },
+    );
+    inpAddrTerm.value = '';
+    inpAddrWhen.value = '';
+    inpAddrMin.value = '';
+  });
+
+  rapCard.appendChild(rapHead);
+  rapCard.appendChild(impulseTraceLine);
+  rapCard.appendChild(slRapIntimacy.el);
+  rapCard.appendChild(slRapPlay.el);
+  rapCard.appendChild(slRapDep.el);
+  rapCard.appendChild(el('div', 'pa-section-title', '今日虚拟生活切片'));
+  rapCard.appendChild(inpLifeSlice);
+  rapCard.appendChild(el('div', 'pa-section-title', '角色对用户称呼谱（按状态自动选用）'));
+  rapCard.appendChild(addrListBox);
+  rapCard.appendChild(inpAddrTerm);
+  rapCard.appendChild(inpAddrWhen);
+  rapCard.appendChild(inpAddrMin);
+  rapCard.appendChild(btnAddAddr);
+  detailTabs.projection.body.appendChild(rapCard);
+
+  const casualCard = el('div', 'pa-card');
+  casualCard.appendChild(el('div', 'pa-section-title', '🗂️ 本聊天随口记忆库（十几轮后随机翻旧账）'));
+  const casualListBox = el('div', 'pa-stack');
+  casualCard.appendChild(casualListBox);
+  detailTabs.projection.body.appendChild(casualCard);
+
   // ==================== 3. 独立「⚙️ 设置与 API」页（世界书索引 + API + 系统开关） ====================
   const worldCard = el('div', 'pa-card');
   worldCard.appendChild(el('div', 'pa-section-title', '📚 世界书索引与检测'));
@@ -1361,6 +1471,44 @@ export function mountFloatingModal(controller) {
   sysCard.appendChild(btnResetOrbInSettings);
   viewSettings.appendChild(sysCard);
 
+  const liveSetCard = el('div', 'pa-card');
+  liveSetCard.appendChild(el('div', 'pa-section-title', '✨ 活人感引擎设置'));
+  const swLiveEnabled = mkSwitch('启用活人感（情绪气场、称呼倾向、随机脉冲、翻旧账）');
+  const selExprMode = /** @type {HTMLSelectElement} */ (el('select', 'pa-select'));
+  selExprMode.appendChild(Object.assign(document.createElement('option'), { value: 'narrative', textContent: '表达模式：叙事 RP（默认，不拆短句不加错字）' }));
+  selExprMode.appendChild(Object.assign(document.createElement('option'), { value: 'im', textContent: '表达模式：即时聊天 IM（短句口语化）' }));
+  const selTimeSource = /** @type {HTMLSelectElement} */ (el('select', 'pa-select'));
+  selTimeSource.appendChild(Object.assign(document.createElement('option'), { value: 'off', textContent: '时间感：关闭（默认，尊重剧情自身时间线）' }));
+  selTimeSource.appendChild(Object.assign(document.createElement('option'), { value: 'real', textContent: '时间感：跟随现实系统时钟' }));
+  const selThoughtMode = /** @type {HTMLSelectElement} */ (el('select', 'pa-select'));
+  selThoughtMode.appendChild(Object.assign(document.createElement('option'), { value: 'external', textContent: '内心戏：插件后台推演（默认，不额外耗主模型输出）' }));
+  selThoughtMode.appendChild(Object.assign(document.createElement('option'), { value: 'model_tag', textContent: '内心戏：主模型输出 <inner_thought> 标签并自动存档' }));
+
+  const fImpulseRate = mkTxt('随机脉冲基础概率 (0~0.35，默认 0.15)', '0.15', () => {});
+  fImpulseRate.inp.type = 'number';
+  fImpulseRate.inp.step = '0.05';
+  fImpulseRate.inp.min = '0';
+  fImpulseRate.inp.max = '0.35';
+  const fImpulseCooldown = mkTxt('脉冲冷却轮数 (默认 3 轮)', '3', () => {});
+  fImpulseCooldown.inp.type = 'number';
+  fImpulseCooldown.inp.step = '1';
+  fImpulseCooldown.inp.min = '0';
+  fImpulseCooldown.inp.max = '10';
+
+  const samplingTip = el(
+    'div',
+    'pa-muted',
+    '推荐主模型采样（请在酒馆预设中自行调节，插件不覆盖）：Temperature 0.85–1.05；若后端支持（如 DeepSeek/本地模型/OpenRouter 部分模型）可开 Min-P 0.05–0.1（注意：Claude 与 OpenAI 官方接口不支持 Min-P）。',
+  );
+  liveSetCard.appendChild(swLiveEnabled.lbl);
+  liveSetCard.appendChild(selExprMode);
+  liveSetCard.appendChild(selTimeSource);
+  liveSetCard.appendChild(selThoughtMode);
+  liveSetCard.appendChild(fImpulseRate.f);
+  liveSetCard.appendChild(fImpulseCooldown.f);
+  liveSetCard.appendChild(samplingTip);
+  viewSettings.appendChild(liveSetCard);
+
   const backupCard = el('div', 'pa-card');
   backupCard.appendChild(el('div', 'pa-section-title', '📦 数据备份与还原'));
   const backupBtns = el('div', 'pa-btn-grid');
@@ -1383,12 +1531,32 @@ export function mountFloatingModal(controller) {
     next.autoEvaluateOnMessage = Boolean(swAutoEval.chk.checked);
     next.autoEnrollOnChat = Boolean(swAutoEnroll.chk.checked);
     next.showFloatingHud = Boolean(swShowHud.chk.checked);
+    next.liveliness = {
+      ...next.liveliness,
+      enabled: Boolean(swLiveEnabled.chk.checked),
+      expressionMode: selExprMode.value === 'im' ? 'im' : 'narrative',
+      timeSource: selTimeSource.value === 'real' ? 'real' : 'off',
+      innerThoughtMode: selThoughtMode.value === 'model_tag' ? 'model_tag' : 'external',
+      impulseBaseRate: clamp(Number(fImpulseRate.inp.value), 0, 0.35, 0.15),
+      impulseCooldownTurns: Math.round(clamp(Number(fImpulseCooldown.inp.value), 0, 10, 3)),
+    };
     next.api.baseUrl = fBaseUrl.inp.value.trim();
     next.api.apiKey = fApiKey.inp.value.trim();
     next.api.model = fModelName.inp.value.trim();
     await controller.updateSettings(next);
   };
-  for (const c of [swEnabled.chk, swAutoEval.chk, swAutoEnroll.chk, swShowHud.chk]) {
+  for (const c of [
+    swEnabled.chk,
+    swAutoEval.chk,
+    swAutoEnroll.chk,
+    swShowHud.chk,
+    swLiveEnabled.chk,
+    selExprMode,
+    selTimeSource,
+    selThoughtMode,
+    fImpulseRate.inp,
+    fImpulseCooldown.inp,
+  ]) {
     c.addEventListener('change', () => {
       saveSettingsFromPhone().catch((err) => {
         showToast(`保存设置失败：${err instanceof Error ? err.message : String(err)}`, 'err');
@@ -1646,6 +1814,77 @@ export function mountFloatingModal(controller) {
       txtNextBehavior.value = proj.nextBehavior || synthFallback.nextBehavior;
     }
 
+    const moodInfo = deriveMoodTag(p);
+    const addrInfo = selectAddressTerm(p, moodInfo);
+    moodTagBadge.textContent = addrInfo.term ? `气场：${moodInfo.label} · 倾向「${addrInfo.term}」` : `气场：${moodInfo.label}`;
+    const trace = controller.getRuntimeSnapshot().lastLivelinessTrace;
+    impulseTraceLine.textContent =
+      trace && trace.impulseTriggered
+        ? `最近脉冲（第 ${trace.turnIndex} 轮 · ${trace.characterName}）：[${trace.impulseLabel}]`
+        : '最近脉冲：本轮未触发（处于自然对话节奏或冷却中）';
+
+    const rap = p.rapport || { intimacy: 20, playfulness: 40, dependence: 20, addressLadder: [], lifeSlice: { text: '' } };
+    slRapIntimacy.sync(rap.intimacy, allLocked || lockSet.has('rapport.intimacy'));
+    slRapPlay.sync(rap.playfulness, allLocked || lockSet.has('rapport.playfulness'));
+    slRapDep.sync(rap.dependence, allLocked || lockSet.has('rapport.dependence'));
+    if (document.activeElement !== inpLifeSlice) inpLifeSlice.value = rap.lifeSlice?.text || '';
+
+    clear(addrListBox);
+    if (!Array.isArray(rap.addressLadder) || rap.addressLadder.length === 0) {
+      addrListBox.appendChild(el('div', 'pa-muted', '暂无称呼谱（世界书建档自动提取，或手动添加）'));
+    } else {
+      for (const a of rap.addressLadder) {
+        const item = el('div', 'pa-item-card');
+        const top = el('div', 'pa-row-between');
+        top.appendChild(el('span', 'pa-badge', `「${a.term}」· 亲密≥${Math.round(a.minIntimacy)}`));
+        const del = /** @type {HTMLButtonElement} */ (el('button', 'pa-btn pa-btn-danger', '删'));
+        del.type = 'button';
+        del.style.minHeight = '24px';
+        del.style.padding = '1px 7px';
+        del.style.fontSize = '11px';
+        bindMobileSafeTap(del, () =>
+          mutateSelected(
+            (d) => {
+              d.rapport.addressLadder = d.rapport.addressLadder.filter((x) => x.id !== a.id);
+            },
+            false,
+            { refreshProjection: false },
+          ),
+        );
+        top.appendChild(del);
+        item.appendChild(top);
+        if (a.when) item.appendChild(el('div', 'pa-muted', a.when));
+        addrListBox.appendChild(item);
+      }
+    }
+
+    controller.getChatLiveliness().then((chatLive) => {
+      clear(casualListBox);
+      const mems = chatLive?.casualMemories || [];
+      if (mems.length === 0) {
+        casualListBox.appendChild(el('div', 'pa-muted', '暂无随口记忆（聊天中随口提到的喜好/计划会自动收集）'));
+      } else {
+        for (const m of mems.slice().reverse().slice(0, 10)) {
+          const item = el('div', 'pa-item-card');
+          const top = el('div', 'pa-row-between');
+          top.appendChild(el('span', 'pa-muted', `已提 ${m.recalledCount || 0} 次`));
+          const del = /** @type {HTMLButtonElement} */ (el('button', 'pa-btn pa-btn-danger', '删'));
+          del.type = 'button';
+          del.style.minHeight = '24px';
+          del.style.padding = '1px 7px';
+          del.style.fontSize = '11px';
+          bindMobileSafeTap(del, async () => {
+            await controller.deleteCasualMemory(m.id);
+            renderDetail();
+          });
+          top.appendChild(del);
+          item.appendChild(top);
+          item.appendChild(el('div', '', m.text));
+          casualListBox.appendChild(item);
+        }
+      }
+    }).catch(() => {});
+
     selTone.value = p.layer4_narrative.sequenceTone;
     selTheme.value = p.layer4_narrative.themeFocus;
     if (document.activeElement !== txtAutoReason) txtAutoReason.value = p.layer4_narrative.autobiographicalReasoning || '';
@@ -1770,6 +2009,12 @@ export function mountFloatingModal(controller) {
     swAutoEval.chk.checked = settings.autoEvaluateOnMessage !== false;
     swAutoEnroll.chk.checked = settings.autoEnrollOnChat !== false;
     swShowHud.chk.checked = settings.showFloatingHud !== false;
+    swLiveEnabled.chk.checked = settings.liveliness?.enabled !== false;
+    selExprMode.value = settings.liveliness?.expressionMode === 'im' ? 'im' : 'narrative';
+    selTimeSource.value = settings.liveliness?.timeSource === 'real' ? 'real' : 'off';
+    selThoughtMode.value = settings.liveliness?.innerThoughtMode === 'model_tag' ? 'model_tag' : 'external';
+    if (document.activeElement !== fImpulseRate.inp) fImpulseRate.inp.value = String(settings.liveliness?.impulseBaseRate ?? 0.15);
+    if (document.activeElement !== fImpulseCooldown.inp) fImpulseCooldown.inp.value = String(settings.liveliness?.impulseCooldownTurns ?? 3);
     if (document.activeElement !== fBaseUrl.inp) fBaseUrl.inp.value = settings.api.baseUrl || '';
     if (document.activeElement !== fApiKey.inp) fApiKey.inp.value = settings.api.apiKey || '';
     if (document.activeElement !== fModelName.inp) fModelName.inp.value = settings.api.model || '';

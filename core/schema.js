@@ -598,6 +598,90 @@ export function normalizeChatKey(raw) {
 }
 
 /** @param {unknown} raw */
+export function normalizeRapport(raw) {
+  const src = isPlainObject(raw) ? raw : {};
+  const addressLadder = Array.isArray(src.addressLadder)
+    ? src.addressLadder
+        .filter((item) => isPlainObject(item) && typeof item.term === 'string' && item.term.trim())
+        .slice(0, 12)
+        .map((item) => ({
+          id: typeof item.id === 'string' && item.id.trim() ? item.id.trim() : createId('addr'),
+          term: item.term.trim().slice(0, 24),
+          when: typeof item.when === 'string' ? item.when.trim().slice(0, 80) : '',
+          minIntimacy: round1(clamp(item.minIntimacy, 0, 100, 0)),
+          moods: normalizeStringArray(item.moods, 6),
+        }))
+    : [];
+  const rawSlice = isPlainObject(src.lifeSlice) ? src.lifeSlice : {};
+  return {
+    intimacy: round1(clamp(src.intimacy, 0, 100, 20)),
+    playfulness: round1(clamp(src.playfulness, 0, 100, 40)),
+    dependence: round1(clamp(src.dependence, 0, 100, 20)),
+    addressLadder,
+    lastAddressTerm: typeof src.lastAddressTerm === 'string' ? src.lastAddressTerm.trim().slice(0, 24) : '',
+    lifeSlice: {
+      date: typeof rawSlice.date === 'string' ? rawSlice.date.trim().slice(0, 20) : '',
+      text: typeof rawSlice.text === 'string' ? rawSlice.text.trim().slice(0, 180) : '',
+    },
+  };
+}
+
+/** @param {unknown} raw @param {string} [chatKey='default_chat'] */
+export function normalizeChatLiveliness(raw, chatKey = 'default_chat') {
+  const src = isPlainObject(raw) ? raw : {};
+  const rawImp = isPlainObject(src.impulse) ? src.impulse : {};
+  const log = Array.isArray(rawImp.log)
+    ? rawImp.log
+        .filter((item) => isPlainObject(item))
+        .slice(-15)
+        .map((item) => ({
+          turnIndex: Math.max(0, Math.floor(clamp(item.turnIndex, 0, 1000000, 0))),
+          characterName: typeof item.characterName === 'string' ? item.characterName.trim().slice(0, 40) : '',
+          type: typeof item.type === 'string' ? item.type.trim().slice(0, 32) : '',
+          text: typeof item.text === 'string' ? item.text.trim().slice(0, 180) : '',
+          timestamp:
+            typeof item.timestamp === 'number' && Number.isFinite(item.timestamp) && item.timestamp > 0
+              ? Math.floor(item.timestamp)
+              : Date.now(),
+        }))
+    : [];
+
+  const casualMemories = Array.isArray(src.casualMemories)
+    ? src.casualMemories
+        .filter((m) => isPlainObject(m) && typeof m.text === 'string' && m.text.trim())
+        .slice(-30)
+        .map((m) => ({
+          id: typeof m.id === 'string' && m.id.trim() ? m.id.trim() : createId('cmem'),
+          text: m.text.trim().slice(0, 160),
+          aboutWhom: typeof m.aboutWhom === 'string' ? m.aboutWhom.trim().slice(0, 40) : '用户',
+          turnIndex: Math.max(0, Math.floor(clamp(m.turnIndex, 0, 1000000, 0))),
+          createdAt:
+            typeof m.createdAt === 'number' && Number.isFinite(m.createdAt) && m.createdAt > 0
+              ? Math.floor(m.createdAt)
+              : Date.now(),
+          salience: round1(clamp(m.salience, 0.1, 1, 0.5)),
+          recalledCount: Math.max(0, Math.floor(clamp(m.recalledCount, 0, 100, 0))),
+          lastRecalledAt:
+            typeof m.lastRecalledAt === 'number' && Number.isFinite(m.lastRecalledAt) && m.lastRecalledAt > 0
+              ? Math.floor(m.lastRecalledAt)
+              : null,
+        }))
+    : [];
+
+  return {
+    chatKey: normalizeChatKey(chatKey || src.chatKey),
+    turnIndex: Math.max(0, Math.floor(clamp(src.turnIndex, 0, 1000000, 0))),
+    impulse: {
+      lastTurn: Math.floor(clamp(rawImp.lastTurn, -999, 1000000, -99)),
+      recentTypes: normalizeStringArray(rawImp.recentTypes, 5),
+      log,
+    },
+    casualMemories,
+    nextRecallTurn: Math.max(1, Math.floor(clamp(src.nextRecallTurn, 1, 1000000, 12))),
+  };
+}
+
+/** @param {unknown} raw */
 export function normalizeImmutableCore(raw) {
   const src = isPlainObject(raw) ? raw : {};
   const locked = src.locked === true;
@@ -683,6 +767,7 @@ export function normalizeCharacterProfile(raw, options = {}) {
     layer3_adaptations: normalizeAdaptations(src.layer3_adaptations),
     layer4_narrative: normalizeNarrative(src.layer4_narrative),
     layer5_ecology5p: normalizeEcology5P(src.layer5_ecology5p),
+    rapport: normalizeRapport(src.rapport),
     immutableCore: normalizeImmutableCore(src.immutableCore),
     liveProjection: normalizeLiveProjection(src.liveProjection),
     lots: normalizeLots(src.lots, now),
@@ -722,6 +807,13 @@ export function normalizeSettings(raw) {
     extraHeaders[ck] = cv;
   }
 
+  const rawLive = isPlainObject(src.liveliness) ? src.liveliness : {};
+  const expressionMode = rawLive.expressionMode === 'im' ? 'im' : 'narrative';
+  const timeSource = rawLive.timeSource === 'real' ? 'real' : 'off';
+  const innerThoughtMode = rawLive.innerThoughtMode === 'model_tag' ? 'model_tag' : 'external';
+  const recallMin = Math.round(clamp(rawLive.recallEveryMin, 3, 40, 10));
+  const recallMax = Math.round(clamp(rawLive.recallEveryMax, recallMin, 60, Math.max(recallMin, 16)));
+
   return {
     schemaVersion: ATLAS_SCHEMA_VERSION,
     enabled: typeof src.enabled === 'boolean' ? src.enabled : true,
@@ -729,6 +821,16 @@ export function normalizeSettings(raw) {
     autoEvaluateOnMessage: typeof src.autoEvaluateOnMessage === 'boolean' ? src.autoEvaluateOnMessage : true,
     autoEnrollOnChat: typeof src.autoEnrollOnChat === 'boolean' ? src.autoEnrollOnChat : true,
     maxPromptChars: Math.round(clamp(src.maxPromptChars, 400, 3200, 1350)),
+    liveliness: {
+      enabled: typeof rawLive.enabled === 'boolean' ? rawLive.enabled : true,
+      expressionMode,
+      impulseBaseRate: round1(clamp(rawLive.impulseBaseRate, 0, 0.35, 0.15) * 100) / 100,
+      impulseCooldownTurns: Math.round(clamp(rawLive.impulseCooldownTurns, 0, 10, 3)),
+      recallEveryMin: recallMin,
+      recallEveryMax: recallMax,
+      timeSource,
+      innerThoughtMode,
+    },
     api: {
       name: typeof rawApi.name === 'string' && rawApi.name.trim() ? rawApi.name.trim() : '主力心理学推理 API',
       baseUrl:
