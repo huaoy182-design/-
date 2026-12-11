@@ -607,6 +607,38 @@ export function normalizeChatKey(raw) {
   return cleaned ? cleaned.slice(0, 160) : 'default_chat';
 }
 
+export const WORLD_TAG_KEYS = Object.freeze(['auto', 'universal', 'xianxia', 'ancient', 'modern', 'fantasy', 'scifi']);
+
+/** @param {unknown} raw */
+export function normalizeLocalizedPrimitives(raw) {
+  if (!Array.isArray(raw)) return [];
+  const validPres = new Set(['face_to_face', 'remote', 'any']);
+  return raw
+    .filter((item) => isPlainObject(item) && typeof item.localizedImpulse === 'string' && item.localizedImpulse.trim())
+    .slice(0, 40)
+    .map((item, idx) => {
+      const ma = isPlainObject(item.minAffect) ? item.minAffect : {};
+      return {
+        id: typeof item.id === 'string' && item.id.trim() ? item.id.trim() : createId(`lprim_${idx}`),
+        sourceId: typeof item.sourceId === 'string' ? item.sourceId.trim().slice(0, 40) : '',
+        category: typeof item.category === 'string' && item.category.trim() ? item.category.trim().slice(0, 32) : 'verbal_flirt',
+        worldTags: normalizeStringArray(item.worldTags, 6),
+        requiredPresence: validPres.has(item.requiredPresence) ? item.requiredPresence : 'any',
+        minTension: Math.round(clamp(item.minTension, 1, 5, 1)),
+        maxTension: Math.round(clamp(item.maxTension, 1, 5, 2)),
+        minAffect: {
+          affection: round1(clamp(ma.affection, 0, 100, 0)),
+          trust: round1(clamp(ma.trust, 0, 100, 0)),
+          desire: round1(clamp(ma.desire, 0, 100, 0)),
+          submission: round1(clamp(ma.submission, 0, 100, 0)),
+          dependence: round1(clamp(ma.dependence, 0, 100, 0)),
+        },
+        allowedMoods: normalizeStringArray(item.allowedMoods, 8),
+        localizedImpulse: item.localizedImpulse.trim().slice(0, 220),
+      };
+    });
+}
+
 /** @param {unknown} raw */
 export function normalizeLongTermAffect(raw, fallbackRapport = null) {
   const src = isPlainObject(raw) ? raw : {};
@@ -697,6 +729,7 @@ export function normalizeChatLiveliness(raw, chatKey = 'default_chat') {
           turnIndex: Math.max(0, Math.floor(clamp(item.turnIndex, 0, 1000000, 0))),
           characterName: typeof item.characterName === 'string' ? item.characterName.trim().slice(0, 40) : '',
           type: typeof item.type === 'string' ? item.type.trim().slice(0, 32) : '',
+          primitiveId: typeof item.primitiveId === 'string' ? item.primitiveId.trim().slice(0, 48) : '',
           text: typeof item.text === 'string' ? item.text.trim().slice(0, 180) : '',
           timestamp:
             typeof item.timestamp === 'number' && Number.isFinite(item.timestamp) && item.timestamp > 0
@@ -817,6 +850,8 @@ export function normalizeCharacterProfile(raw, options = {}) {
 
   const rapport = normalizeRapport(src.rapport);
   const longTermAffect = normalizeLongTermAffect(src.longTermAffect, rapport);
+  const localizedPrimitives = normalizeLocalizedPrimitives(src.localizedPrimitives);
+  const rawLpMeta = isPlainObject(src.localizedPrimitivesMeta) ? src.localizedPrimitivesMeta : {};
 
   return {
     schemaVersion: ATLAS_SCHEMA_VERSION,
@@ -831,6 +866,15 @@ export function normalizeCharacterProfile(raw, options = {}) {
     layer5_ecology5p: normalizeEcology5P(src.layer5_ecology5p),
     rapport,
     longTermAffect,
+    localizedPrimitives,
+    localizedPrimitivesMeta: {
+      worldTag: typeof rawLpMeta.worldTag === 'string' ? rawLpMeta.worldTag.trim().slice(0, 24) : '',
+      compiledAt:
+        typeof rawLpMeta.compiledAt === 'number' && Number.isFinite(rawLpMeta.compiledAt) && rawLpMeta.compiledAt > 0
+          ? Math.floor(rawLpMeta.compiledAt)
+          : null,
+      count: localizedPrimitives.length,
+    },
     immutableCore: normalizeImmutableCore(src.immutableCore),
     liveProjection: normalizeLiveProjection(src.liveProjection),
     lots: normalizeLots(src.lots, now),
@@ -877,6 +921,8 @@ export function normalizeSettings(raw) {
   const recallMin = Math.round(clamp(rawLive.recallEveryMin, 3, 40, 10));
   const recallMax = Math.round(clamp(rawLive.recallEveryMax, recallMin, 60, Math.max(recallMin, 16)));
 
+  const worldTagOverride = WORLD_TAG_KEYS.includes(rawLive.worldTagOverride) ? rawLive.worldTagOverride : 'auto';
+
   return {
     schemaVersion: ATLAS_SCHEMA_VERSION,
     enabled: typeof src.enabled === 'boolean' ? src.enabled : true,
@@ -886,6 +932,9 @@ export function normalizeSettings(raw) {
     maxPromptChars: Math.round(clamp(src.maxPromptChars, 400, 3200, 1350)),
     liveliness: {
       enabled: typeof rawLive.enabled === 'boolean' ? rawLive.enabled : true,
+      intimacyInteractionEnabled:
+        typeof rawLive.intimacyInteractionEnabled === 'boolean' ? rawLive.intimacyInteractionEnabled : true,
+      worldTagOverride,
       expressionMode,
       impulseBaseRate: round1(clamp(rawLive.impulseBaseRate, 0, 0.35, 0.15) * 100) / 100,
       impulseCooldownTurns: Math.round(clamp(rawLive.impulseCooldownTurns, 0, 10, 3)),

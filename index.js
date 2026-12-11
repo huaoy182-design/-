@@ -25,9 +25,12 @@ import {
   synthesizeDailyLifeSlice,
 } from './core/livelinessEngine.js';
 import { syncLongTermAffectFromSources } from './core/affectSyncEngine.js';
+import { detectSceneContext, WORLD_TAG_LABELS } from './core/intimacyPrimitives.js';
 import {
   applyFiveLayerBootstrap,
+  applyLocalizedPrimitives,
   buildFiveLayerBootstrapPrompt,
+  buildLocalizePrimitivesPrompt,
   buildNewCharacterDiscoveryPrompt,
   buildTurnEvaluationPrompt,
   cleanExtractedCharacterName,
@@ -75,7 +78,7 @@ import {
 import { forceOpenAndResetModal, mountFloatingModal, resetFloatingOrbPosition } from './ui/floatingModal.js';
 import { mountSettingsDrawer } from './ui/settingsDrawer.js';
 
-const UI_VERSION = '1.7.0';
+const UI_VERSION = '1.8.0';
 
 const runtime = {
   initialized: false,
@@ -276,6 +279,7 @@ export async function bootstrapCharacter(characterKeyOverride = null, force = fa
         manualOverride: false,
       };
     }
+    const wasBootstrapped = profile.meta.bootstrappedAt !== null;
     const saved = await saveCharacterProfile(targetKey, merged, chatKey);
     syncLiveInjectionIfActive(saved);
     runtime.lastError = null;
@@ -283,7 +287,99 @@ export async function bootstrapCharacter(characterKeyOverride = null, force = fa
       lore?.matchedWorldCount > 0 ? `命中 ${lore.matchedWorldCount} 条世界书` : '基于出场对话';
     runtime.statusMessage = `已为「${saved.characterName}」完成五层建档（${bookInfo} · ${source === 'ai' ? 'AI解析' : '本地提取'}）`;
     notifyListeners();
+
+    // 首次世界书建档时，若已配置主力 API 且尚未编译专属互动库，自动顺手执行一次世界观本地化编译
+    if (
+      !wasBootstrapped &&
+      settings.api.baseUrl &&
+      settings.api.model &&
+      (!Array.isArray(saved.localizedPrimitives) || saved.localizedPrimitives.length === 0)
+    ) {
+      compileCharacterPrimitives(targetKey, { chatKey, loreTextOverride: combinedText }).catch(() => {});
+    }
+
     return { ok: true, source, message: runtime.statusMessage, profile: saved };
+  });
+}
+
+/**
+ * 一次性「世界观本地化编译」：将通用去道具化亲密原语编译为贴合该角色与当前世界观的专属变体并缓存至 IndexedDB。
+ * @param {string | null} [characterKeyOverride]
+ * @param {{ chatKey?: string, loreTextOverride?: string }} [options={}]
+ */
+export async function compileCharacterPrimitives(characterKeyOverride = null, options = {}) {
+  const chatKey = options?.chatKey || getCurrentChatKey();
+  const capturedRecentText = getRecentMessages(4).map((m) => m.content).join('\n');
+  const targetKey = normalizeCharacterKey(characterKeyOverride || runtime.activeCharacterKey || '');
+  if (!targetKey || targetKey === 'default_character') {
+    return { ok: false, count: 0, message: '未选中有效人物，无法编译专属互动库', profile: null };
+  }
+
+  return enqueueTask(async () => {
+    const settings = await ensureSettings();
+    if (!settings.api.baseUrl || !settings.api.model) {
+      return {
+        ok: false,
+        count: 0,
+        message: '未配置主力 API，运行时将继续使用通用去道具化原语库（零延迟）',
+        profile: null,
+      };
+    }
+
+    const profile = await getCharacterProfile(targetKey, { chatKey });
+    let loreText = typeof options?.loreTextOverride === 'string' ? options.loreTextOverride : '';
+    if (!loreText) {
+      const lore = await readCharacterLoreText({
+        characterKey: targetKey,
+        characterName: profile.characterName,
+      });
+      loreText = lore?.rawText || '';
+    }
+
+    const ecoHint = [
+      profile.layer5_ecology5p?.ecology?.microsystem,
+      profile.layer5_ecology5p?.ecology?.macrosystem,
+      profile.immutableCore?.summary,
+      loreText,
+    ]
+      .filter(Boolean)
+      .join('\n');
+
+    const sceneCtx = detectSceneContext({
+      worldText: ecoHint,
+      recentText: capturedRecentText,
+      worldTagOverride: settings.liveliness?.worldTagOverride || 'auto',
+      fallbackWorldTag: profile.localizedPrimitivesMeta?.worldTag || '',
+    });
+
+    const msgs = buildLocalizePrimitivesPrompt(profile, loreText, sceneCtx.worldTag);
+    const llmRes = await callAtlasLLM(settings, msgs, { timeoutMs: 28000, maxTokens: 1800 });
+    if (!llmRes.ok) {
+      runtime.lastError = llmRes.error;
+      notifyListeners();
+      return { ok: false, count: 0, message: `专属互动库编译失败：${llmRes.error}`, profile };
+    }
+
+    const parsed = safeParseJson(llmRes.content);
+    if (!parsed.ok || !isPlainObject(parsed.data)) {
+      return { ok: false, count: 0, message: '模型返回的 JSON 格式无法解析，已保留通用原语库', profile };
+    }
+
+    const applied = applyLocalizedPrimitives(profile, parsed.data, {
+      worldTag: sceneCtx.worldTag,
+      nowMs: Date.now(),
+    });
+    if (applied.count === 0) {
+      return { ok: false, count: 0, message: '未提取到有效本地化变体，已保留通用原语库', profile };
+    }
+
+    const saved = await saveCharacterProfile(targetKey, applied.profile, chatKey);
+    syncLiveInjectionIfActive(saved);
+    const wLabel = WORLD_TAG_LABELS[sceneCtx.worldTag] || sceneCtx.worldTag;
+    runtime.statusMessage = `已为「${saved.characterName}」编译 ${applied.count} 条${wLabel}专属亲密互动变体`;
+    runtime.lastError = null;
+    notifyListeners();
+    return { ok: true, count: applied.count, worldTag: sceneCtx.worldTag, message: runtime.statusMessage, profile: saved };
   });
 }
 
@@ -468,11 +564,21 @@ export async function psycheAtlasIntercept(chat, contextSize, abort, type) {
       };
     }
 
-    // 多 NPC 同场时每轮最多只给主活跃角色发一次随机脉冲，避免群体同时跑题；重刷(swipe)时自动重掷
+    // 多 NPC 同场时每轮最多只给主活跃角色发一次统一冲动（含亲密互动与逃生舱）；重刷(swipe)时自动重掷
     const chatLive = await getChatLiveliness(chatKey);
+    const worldContextHint = [
+      primaryTarget.localizedPrimitivesMeta?.worldTag || '',
+      primaryTarget.layer5_ecology5p?.ecology?.microsystem || '',
+      primaryTarget.layer5_ecology5p?.ecology?.macrosystem || '',
+      primaryTarget.immutableCore?.summary || '',
+    ]
+      .filter(Boolean)
+      .join('\n');
     const livePlan = buildLivelinessTurnPlan(primaryTarget, chatLive, settings, {
       nowMs,
       isSwipe: type === 'swipe',
+      worldText: worldContextHint,
+      recentText,
     });
     await saveChatLiveliness(chatKey, livePlan.nextChatLiveliness);
     if (livePlan.addressChoice?.term && livePlan.addressChoice.term !== primaryTarget.rapport?.lastAddressTerm) {
@@ -498,6 +604,7 @@ export async function psycheAtlasIntercept(chat, contextSize, abort, type) {
       characterName: primaryTarget.characterName,
       moodLabel: livePlan.moodInfo?.label || '',
       addressTerm: livePlan.addressChoice?.term || '',
+      sceneContext: livePlan.sceneContext || null,
       impulseTriggered: Boolean(livePlan.impulse?.triggered),
       impulseType: livePlan.impulse?.type || '',
       impulseLabel: livePlan.impulse?.label || '',
@@ -925,6 +1032,7 @@ export const psycheAtlasController = Object.freeze({
   deleteCharacterProfile,
   purgeNonPersonProfiles,
   bootstrapCharacter,
+  compileCharacterPrimitives,
   runPostTurnEvaluation,
   updateCharacterFromUI,
   confirmImmutableCore,

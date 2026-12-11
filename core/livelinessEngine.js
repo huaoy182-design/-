@@ -11,7 +11,13 @@
  * 7. 每日虚拟生活切片生成与 `<inner_thought>` 标签解析。
  */
 
-import { clamp, createId, normalizeChatLiveliness, normalizeRapport, round1 } from './schema.js';
+import { clamp, createId, normalizeChatLiveliness, normalizeLongTermAffect, normalizeRapport, round1 } from './schema.js';
+import {
+  INTIMACY_CATEGORY_LABELS,
+  detectSceneContext,
+  formatEscapeHatchPrompt,
+  selectIntimacyPrimitive,
+} from './intimacyPrimitives.js';
 
 export const MOOD_LABELS = Object.freeze({
   playful: '想逗弄/拉扯',
@@ -32,6 +38,7 @@ export const IMPULSE_TYPE_LABELS = Object.freeze({
   sudden_care: '突袭关心',
   share_slice: '分享生活切片',
   casual_recall: '随口翻旧账',
+  intimacy_primitive: '亲密行为互动',
 });
 
 const NARRATIVE_ANTI_TEMPLATE = Object.freeze([
@@ -276,13 +283,23 @@ export function rollStochasticImpulse(profile, chatLiveliness, settings, options
 
   const st = profile?.layer3_adaptations?.state || {};
   const rap = normalizeRapport(profile?.rapport);
+  const lt = normalizeLongTermAffect(profile?.longTermAffect, rap);
   const energy = clamp(st.energy, 0, 100, 78);
   const tension = clamp(st.tension, 0, 100, 18);
+  const moodInfo = options.moodInfo || deriveMoodTag(profile);
+  const sceneContext =
+    options.sceneContext ||
+    detectSceneContext({
+      worldText: options.worldText || '',
+      recentText: options.recentText || '',
+      stateTension: tension,
+      worldTagOverride: liveCfg.worldTagOverride || 'auto',
+    });
 
-  // 1) 到点随口翻旧账（即使在普通骰子未命中时也允许温和唤起，但同样受高张力保护）
+  // 1) 到点随口翻旧账（高紧张度 Lv.4~5 自动熔断，避免渡劫/战斗时突然翻旧账）
   const nextRecallTurn = Math.floor(clamp(chatLiveliness?.nextRecallTurn, 1, 1000000, 12));
   const dueRecallMem =
-    tension < 75 && currentTurn >= nextRecallTurn
+    sceneContext.tensionLevel <= 3 && tension < 75 && currentTurn >= nextRecallTurn
       ? selectCasualMemoryForRecall(chatLiveliness, currentTurn, rng)
       : null;
   if (dueRecallMem) {
@@ -292,24 +309,25 @@ export function rollStochasticImpulse(profile, chatLiveliness, settings, options
       type: 'casual_recall',
       label: IMPULSE_TYPE_LABELS.casual_recall,
       recalledMemory: dueRecallMem,
+      primitiveId: '',
       promptLine: `潜意识冲动（翻旧账）：顺着聊天间隙，突然不经意想起对方之前随口提过的「${dueRecallMem.text}」，自然顺口问一句近况或后续，不要生硬背诵。`,
     };
   }
 
   // 2) 冷却检查
   if (baseRate <= 0 || currentTurn - lastTurn <= cooldown) {
-    return { triggered: false, probability: 0, type: '', label: '', recalledMemory: null, promptLine: '' };
+    return { triggered: false, probability: 0, type: '', label: '', recalledMemory: null, primitiveId: '', promptLine: '' };
   }
 
   // 3) 状态加权触发概率
-  const tensionDamp = tension >= 80 ? 0.35 : tension >= 60 ? 0.65 : 1.0;
+  const tensionDamp = sceneContext.tensionLevel >= 4 || tension >= 80 ? 0.45 : tension >= 60 ? 0.7 : 1.0;
   const prob = round1(clamp(baseRate * (0.6 + energy / 100) * (0.7 + rap.playfulness / 100) * tensionDamp, 0, 0.35, 0) * 1000) / 1000;
   const roll = clamp(rng(), 0, 1, 0.5);
   if (roll >= prob) {
-    return { triggered: false, probability: prob, type: '', label: '', recalledMemory: null, promptLine: '' };
+    return { triggered: false, probability: prob, type: '', label: '', recalledMemory: null, primitiveId: '', promptLine: '' };
   }
 
-  // 4) 构造事件池（高张力禁用逗弄与打断）
+  // 4) 统一冲动槽事件池（高紧张度 Lv.4~5 硬熔断一切日常玩闹，仅允许危机羁绊或关切）
   const recentTypes = Array.isArray(chatLiveliness?.impulse?.recentTypes) ? chatLiveliness.impulse.recentTypes.slice(-3) : [];
   const downWeight = (t, w) => (recentTypes.includes(t) ? w * 0.25 : w);
   const timeInfo = buildTimeFeelHint(liveCfg.timeSource === 'real' ? 'real' : 'off', options.nowMs);
@@ -317,43 +335,71 @@ export function rollStochasticImpulse(profile, chatLiveliness, settings, options
   const coreSummary = String(profile?.immutableCore?.summary || '').trim();
   const coreGuard = coreSummary ? `（注意不违背性格底色「${coreSummary.slice(0, 36)}」）` : '';
 
-  /** @type {Array<{ type: string, w: number, line: string }>} */
+  /** @type {Array<{ type: string, label: string, w: number, line: string, primitiveId?: string }>} */
   const pool = [];
-  if (tension < 80) {
+
+  // 优先抽选符合三重场景过滤 + 长期情感门槛的「亲密行为原语」（含逃生舱协议）
+  if (liveCfg.intimacyInteractionEnabled !== false) {
+    const recentPrimIds = (chatLiveliness?.impulse?.log || [])
+      .map((l) => l.primitiveId || '')
+      .filter(Boolean)
+      .slice(-4);
+    const pickedPrim = selectIntimacyPrimitive(profile, moodInfo, sceneContext, { rng, recentIds: recentPrimIds });
+    if (pickedPrim) {
+      const affectBoost = (lt.affection + lt.desire + lt.dependence) / 150;
+      const baseW = sceneContext.tensionLevel >= 4 ? 2.4 : 1.35 + affectBoost;
+      const catName = INTIMACY_CATEGORY_LABELS[pickedPrim.category] || '亲密互动';
+      pool.push({
+        type: 'intimacy_primitive',
+        label: `亲密互动·${catName}`,
+        w: downWeight('intimacy_primitive', baseW),
+        primitiveId: pickedPrim.id,
+        line: formatEscapeHatchPrompt(pickedPrim, profile, sceneContext),
+      });
+    }
+  }
+
+  if (sceneContext.tensionLevel <= 2 && tension < 75) {
     pool.push({
       type: 'topic_interrupt',
-      w: downWeight('topic_interrupt', 1.0 + (rap.playfulness / 100) * 0.6),
+      label: IMPULSE_TYPE_LABELS.topic_interrupt,
+      w: downWeight('topic_interrupt', 0.9 + (rap.playfulness / 100) * 0.5),
       line: `潜意识冲动（话题打断）：突然不太想顺着刚才那条线一板一眼往下接，顺势岔开半步提起眼前细节或自己冒出的念头${coreGuard}。`,
     });
     pool.push({
       type: 'playful_tease',
-      w: downWeight('playful_tease', 0.8 + (rap.playfulness / 100) * 1.1),
+      label: IMPULSE_TYPE_LABELS.playful_tease,
+      w: downWeight('playful_tease', 0.75 + (rap.playfulness / 100) * 0.9),
       line: `潜意识冲动（情绪小反转）：故意轻轻曲解或调侃对方一句话，假装停顿/微嗔一两秒试探反应，再看对方怎么接${coreGuard}。`,
     });
   }
 
-  const careDetail =
-    timeInfo.period === 'late_night'
-      ? '突然留意到夜深了，先顺口关心对方累不累或催着歇会儿'
-      : timeInfo.period === 'noon'
-        ? '突然顺口问一句吃饭或歇脚的事'
-        : '突然留意到对方的神色、语气或小细节，先顺口关心一句再谈正事';
-  pool.push({
-    type: 'sudden_care',
-    w: downWeight('sudden_care', 0.9 + (rap.intimacy / 100) * 0.7),
-    line: `潜意识冲动（突袭关心）：${careDetail}${coreGuard}。`,
-  });
+  if (sceneContext.tensionLevel <= 3) {
+    const careDetail =
+      timeInfo.period === 'late_night'
+        ? '突然留意到夜深了，先顺口关心对方累不累或催着歇会儿'
+        : timeInfo.period === 'noon'
+          ? '突然顺口问一句吃饭或歇脚的事'
+          : '突然留意到对方的神色、语气或小细节，先顺口关心一句再谈正事';
+    pool.push({
+      type: 'sudden_care',
+      label: IMPULSE_TYPE_LABELS.sudden_care,
+      w: downWeight('sudden_care', 0.85 + (lt.affection / 100) * 0.6),
+      line: `潜意识冲动（突袭关心）：${careDetail}${coreGuard}。`,
+    });
+  }
 
-  if (sliceText && tension < 75) {
+  if (sliceText && sceneContext.tensionLevel <= 2 && tension < 70) {
     pool.push({
       type: 'share_slice',
-      w: downWeight('share_slice', 0.95),
+      label: IMPULSE_TYPE_LABELS.share_slice,
+      w: downWeight('share_slice', 0.85),
       line: `潜意识冲动（生活切片）：自然带出一句自己刚才的小经历——「${sliceText}」，让对方感觉你有自己的日常流动${coreGuard}。`,
     });
   }
 
   if (pool.length === 0) {
-    return { triggered: false, probability: prob, type: '', label: '', recalledMemory: null, promptLine: '' };
+    return { triggered: false, probability: prob, type: '', label: '', recalledMemory: null, primitiveId: '', promptLine: '' };
   }
 
   const totalW = pool.reduce((acc, p) => acc + p.w, 0);
@@ -371,8 +417,9 @@ export function rollStochasticImpulse(profile, chatLiveliness, settings, options
     triggered: true,
     probability: prob,
     type: picked.type,
-    label: IMPULSE_TYPE_LABELS[picked.type] || picked.type,
+    label: picked.label || IMPULSE_TYPE_LABELS[picked.type] || picked.type,
     recalledMemory: null,
+    primitiveId: picked.primitiveId || '',
     promptLine: picked.line,
   };
 }
@@ -434,9 +481,24 @@ export function buildLivelinessTurnPlan(profile, chatLiveliness, settings, optio
   const nextTurn = options.isSwipe ? Math.max(1, chatLive.turnIndex) : chatLive.turnIndex + 1;
 
   const moodInfo = deriveMoodTag(profile);
+  const sceneContext = detectSceneContext({
+    worldText: options.worldText || '',
+    recentText: options.recentText || '',
+    stateTension: profile?.layer3_adaptations?.state?.tension,
+    worldTagOverride: liveCfg.worldTagOverride || 'auto',
+    fallbackWorldTag: profile?.localizedPrimitivesMeta?.worldTag || '',
+  });
   const addressChoice = selectAddressTerm(profile, moodInfo);
   const timeHint = buildTimeFeelHint(liveCfg.timeSource === 'real' ? 'real' : 'off', nowMs);
-  const impulse = rollStochasticImpulse(profile, chatLive, settings, { rng, nowMs, isSwipe: options.isSwipe });
+  const impulse = rollStochasticImpulse(profile, chatLive, settings, {
+    rng,
+    nowMs,
+    isSwipe: options.isSwipe,
+    moodInfo,
+    sceneContext,
+    worldText: options.worldText,
+    recentText: options.recentText,
+  });
   const antiTemplateLine = buildAntiTemplateConstraint(liveCfg.expressionMode === 'im' ? 'im' : 'narrative', nextTurn);
   const innerThoughtProtocol =
     liveCfg.innerThoughtMode === 'model_tag'
@@ -464,6 +526,7 @@ export function buildLivelinessTurnPlan(profile, chatLiveliness, settings, optio
           turnIndex: nextTurn,
           characterName: profile?.characterName || '',
           type: impulse.type,
+          primitiveId: impulse.primitiveId || '',
           text: impulse.label || impulse.type,
           timestamp: nowMs,
         },
@@ -490,6 +553,7 @@ export function buildLivelinessTurnPlan(profile, chatLiveliness, settings, optio
   return {
     enabled: true,
     turnIndex: nextTurn,
+    sceneContext,
     moodInfo,
     addressChoice,
     impulse,

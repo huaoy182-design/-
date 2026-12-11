@@ -1348,6 +1348,38 @@ export function mountFloatingModal(controller) {
   const moodTagBadge = el('span', 'pa-badge pa-badge-ok', '气场：平稳');
   rapHead.appendChild(moodTagBadge);
   const impulseTraceLine = el('div', 'pa-muted', '本轮脉冲：尚未触发');
+  const sceneCtxLine = el('div', 'pa-muted', '场景识别：等待首轮对话检测');
+  const compileRow = el('div', 'pa-row-between');
+  const compileCountBadge = el('span', 'pa-badge', '通用原语（未编译专属库）');
+  const btnCompilePrims = /** @type {HTMLButtonElement} */ (
+    el('button', 'pa-btn pa-btn-primary', '🎨 编译专属互动库')
+  );
+  btnCompilePrims.type = 'button';
+  btnCompilePrims.style.minHeight = '30px';
+  btnCompilePrims.style.fontSize = '11px';
+  bindMobileSafeTap(btnCompilePrims, async () => {
+    const targetKey = selectedCharKey;
+    if (!targetKey) return;
+    btnCompilePrims.disabled = true;
+    const orig = btnCompilePrims.textContent;
+    btnCompilePrims.textContent = '⏳ 正在按世界观编译…';
+    try {
+      const res = await controller.compileCharacterPrimitives(targetKey);
+      if (res?.profile && selectedCharKey === targetKey) {
+        draftProfile = normalizeCharacterProfile(res.profile);
+        renderDetail();
+      }
+      showToast(res?.message || '编译完成', res?.ok ? 'ok' : 'err');
+      await refreshPhone();
+    } catch (err) {
+      showToast(`编译失败：${err instanceof Error ? err.message : String(err)}`, 'err');
+    } finally {
+      btnCompilePrims.textContent = orig;
+      btnCompilePrims.disabled = false;
+    }
+  });
+  compileRow.appendChild(compileCountBadge);
+  compileRow.appendChild(btnCompilePrims);
 
   const slRapIntimacy = createPrecisionSlider({
     label: '亲密度（对用户）',
@@ -1430,7 +1462,9 @@ export function mountFloatingModal(controller) {
   });
 
   rapCard.appendChild(rapHead);
+  rapCard.appendChild(sceneCtxLine);
   rapCard.appendChild(impulseTraceLine);
+  rapCard.appendChild(compileRow);
   rapCard.appendChild(slRapIntimacy.el);
   rapCard.appendChild(slRapPlay.el);
   rapCard.appendChild(slRapDep.el);
@@ -1519,6 +1553,19 @@ export function mountFloatingModal(controller) {
   const liveSetCard = el('div', 'pa-card');
   liveSetCard.appendChild(el('div', 'pa-section-title', '✨ 活人感引擎设置'));
   const swLiveEnabled = mkSwitch('启用活人感（情绪气场、称呼倾向、随机脉冲、翻旧账）');
+  const swIntimacyEnabled = mkSwitch('启用跨世界观亲密行为互动（含逃生舱防出戏约束）');
+  const selWorldTag = /** @type {HTMLSelectElement} */ (el('select', 'pa-select'));
+  for (const [val, txt] of [
+    ['auto', '世界观标签：自动识别（默认）'],
+    ['xianxia', '世界观标签：仙侠 / 修仙'],
+    ['ancient', '世界观标签：古风 / 武侠'],
+    ['modern', '世界观标签：现代都市'],
+    ['fantasy', '世界观标签：西幻 / 魔法'],
+    ['scifi', '世界观标签：科幻 / 星际'],
+    ['universal', '世界观标签：仅通用无道具原语'],
+  ]) {
+    selWorldTag.appendChild(Object.assign(document.createElement('option'), { value: val, textContent: txt }));
+  }
   const selExprMode = /** @type {HTMLSelectElement} */ (el('select', 'pa-select'));
   selExprMode.appendChild(Object.assign(document.createElement('option'), { value: 'narrative', textContent: '表达模式：叙事 RP（默认，不拆短句不加错字）' }));
   selExprMode.appendChild(Object.assign(document.createElement('option'), { value: 'im', textContent: '表达模式：即时聊天 IM（短句口语化）' }));
@@ -1546,6 +1593,8 @@ export function mountFloatingModal(controller) {
     '推荐主模型采样（请在酒馆预设中自行调节，插件不覆盖）：Temperature 0.85–1.05；若后端支持（如 DeepSeek/本地模型/OpenRouter 部分模型）可开 Min-P 0.05–0.1（注意：Claude 与 OpenAI 官方接口不支持 Min-P）。',
   );
   liveSetCard.appendChild(swLiveEnabled.lbl);
+  liveSetCard.appendChild(swIntimacyEnabled.lbl);
+  liveSetCard.appendChild(selWorldTag);
   liveSetCard.appendChild(selExprMode);
   liveSetCard.appendChild(selTimeSource);
   liveSetCard.appendChild(selThoughtMode);
@@ -1579,6 +1628,8 @@ export function mountFloatingModal(controller) {
     next.liveliness = {
       ...next.liveliness,
       enabled: Boolean(swLiveEnabled.chk.checked),
+      intimacyInteractionEnabled: Boolean(swIntimacyEnabled.chk.checked),
+      worldTagOverride: selWorldTag.value || 'auto',
       expressionMode: selExprMode.value === 'im' ? 'im' : 'narrative',
       timeSource: selTimeSource.value === 'real' ? 'real' : 'off',
       innerThoughtMode: selThoughtMode.value === 'model_tag' ? 'model_tag' : 'external',
@@ -1596,6 +1647,8 @@ export function mountFloatingModal(controller) {
     swAutoEnroll.chk,
     swShowHud.chk,
     swLiveEnabled.chk,
+    swIntimacyEnabled.chk,
+    selWorldTag,
     selExprMode,
     selTimeSource,
     selThoughtMode,
@@ -1863,6 +1916,18 @@ export function mountFloatingModal(controller) {
     const addrInfo = selectAddressTerm(p, moodInfo);
     moodTagBadge.textContent = addrInfo.term ? `气场：${moodInfo.label} · 倾向「${addrInfo.term}」` : `气场：${moodInfo.label}`;
     const trace = controller.getRuntimeSnapshot().lastLivelinessTrace;
+    if (trace?.sceneContext) {
+      const sc = trace.sceneContext;
+      sceneCtxLine.textContent = `当前场景门控：${sc.worldLabel} · ${sc.presenceLabel} · 紧张度 Lv.${sc.tensionLevel}`;
+    } else {
+      sceneCtxLine.textContent = '当前场景门控：等待对话自动检测（世界观 / 在场 / 紧张度）';
+    }
+    const lpCount = Array.isArray(p.localizedPrimitives) ? p.localizedPrimitives.length : 0;
+    compileCountBadge.className = `pa-badge ${lpCount > 0 ? 'pa-badge-ok' : ''}`;
+    compileCountBadge.textContent =
+      lpCount > 0
+        ? `已编译 ${lpCount} 条专属变体 (${p.localizedPrimitivesMeta?.worldTag || 'universal'})`
+        : '通用原语（未编译专属库）';
     impulseTraceLine.textContent =
       trace && trace.impulseTriggered
         ? `最近脉冲（第 ${trace.turnIndex} 轮 · ${trace.characterName}）：[${trace.impulseLabel}]`
@@ -2077,6 +2142,8 @@ export function mountFloatingModal(controller) {
     swAutoEnroll.chk.checked = settings.autoEnrollOnChat !== false;
     swShowHud.chk.checked = settings.showFloatingHud !== false;
     swLiveEnabled.chk.checked = settings.liveliness?.enabled !== false;
+    swIntimacyEnabled.chk.checked = settings.liveliness?.intimacyInteractionEnabled !== false;
+    selWorldTag.value = settings.liveliness?.worldTagOverride || 'auto';
     selExprMode.value = settings.liveliness?.expressionMode === 'im' ? 'im' : 'narrative';
     selTimeSource.value = settings.liveliness?.timeSource === 'real' ? 'real' : 'off';
     selThoughtMode.value = settings.liveliness?.innerThoughtMode === 'model_tag' ? 'model_tag' : 'external';

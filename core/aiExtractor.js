@@ -1,6 +1,7 @@
 import { clamp, round1, EVENT_CUE_TYPES, GROSS_STAGE_KEYS, VAILLANT_LEVEL_KEYS, HEXACO_SPECS,
-  TEMPERAMENT_KEYS, SDT_KEYS, YOUNG_SCHEMA_TYPES, isPlainObject, normalizeCharacterProfile } from './schema.js';
+  TEMPERAMENT_KEYS, SDT_KEYS, YOUNG_SCHEMA_TYPES, isPlainObject, normalizeCharacterProfile, normalizeLocalizedPrimitives } from './schema.js';
 import { matchCueStrength, summarizeLotsEvidence } from './narrativeLots.js';
+import { UNIVERSAL_INTIMACY_PRIMITIVES, WORLD_TAG_LABELS } from './intimacyPrimitives.js';
 
 function cleanJson(text) {
   let result = '';
@@ -552,4 +553,101 @@ export function discoverLocalNewCharacters(recentMessages, knownProfiles, worldI
   }
 
   return found;
+}
+
+/**
+ * 第 4 层「世界观本地化编译」Prompt：
+ * 一次性把精选跨题材通用亲密原语，结合该角色的世界书设定、性格底色与当前世界观标签，
+ * 编译成专属的本地化互动变体（运行时零额外延迟、零额外 API 费用）。
+ *
+ * @param {any} profile
+ * @param {string} worldLoreText
+ * @param {string} worldTag
+ */
+export function buildLocalizePrimitivesPrompt(profile, worldLoreText, worldTag = 'universal') {
+  // 每个类别精选 3 条代表原语（共 18 条）做一次性编译，兼顾覆盖面与单次 JSON 稳定性
+  const selected = [];
+  const counts = {};
+  for (const p of UNIVERSAL_INTIMACY_PRIMITIVES) {
+    const c = counts[p.category] || 0;
+    if (c < 3) {
+      counts[p.category] = c + 1;
+      selected.push({ id: p.id, category: p.category, impulse: p.impulse });
+    }
+  }
+  const worldLabel = WORLD_TAG_LABELS[worldTag] || '通用世界观';
+  return [
+    {
+      role: 'system',
+      content: [
+        '你负责将「通用去道具化亲密行为原语」一次性本地化编译为贴合该角色身份、宗门/职业、性格底色与当前世界观的专属细节变体。',
+        '严禁出现违背世界观的现代物品（例如仙侠/古风中绝不能出现手机、薯片、微信、平板、电脑等）。',
+        '每条只输出 1 句 25~70 字的具体可演动作/语气倾向，保留原语的核心心理机制，但换成该角色独有的器物、习惯或措辞。',
+        '只返回严格 JSON：{"variants":[{"sourceId":"对应原语id","localizedImpulse":"本土化后的专属互动描写"}]}。',
+      ].join('\n'),
+    },
+    {
+      role: 'user',
+      content: JSON.stringify({
+        characterName: profile?.characterName || '角色',
+        worldTag,
+        worldLabel,
+        immutableCore: profile?.immutableCore?.summary || '',
+        ecology: profile?.layer5_ecology5p?.ecology || {},
+        worldLoreExcerpt: String(worldLoreText || '').slice(0, 3500),
+        primitives: selected,
+      }),
+    },
+  ];
+}
+
+/**
+ * 将本地化编译结果合并进角色档案的 `localizedPrimitives[]`（继承源原语的硬过滤元数据）。
+ * @param {any} profile
+ * @param {any} parsedJson
+ * @param {{ worldTag?: string, nowMs?: number }} [options={}]
+ */
+export function applyLocalizedPrimitives(profile, parsedJson, options = {}) {
+  const variants = isPlainObject(parsedJson) && Array.isArray(parsedJson.variants) ? parsedJson.variants : [];
+  if (variants.length === 0) return { profile, count: 0 };
+
+  const sourceMap = new Map(UNIVERSAL_INTIMACY_PRIMITIVES.map((p) => [p.id, p]));
+  const worldTag = typeof options.worldTag === 'string' && options.worldTag.trim() ? options.worldTag.trim() : 'universal';
+  const nowMs = typeof options.nowMs === 'number' && options.nowMs > 0 ? Math.floor(options.nowMs) : Date.now();
+
+  const compiled = [];
+  for (let i = 0; i < variants.length; i += 1) {
+    const v = variants[i];
+    if (!isPlainObject(v) || typeof v.localizedImpulse !== 'string' || !v.localizedImpulse.trim()) continue;
+    const src = sourceMap.get(String(v.sourceId || '').trim());
+    if (!src) continue;
+    compiled.push({
+      id: `lprim_${src.id}_${i}`,
+      sourceId: src.id,
+      category: src.category,
+      worldTags: [worldTag],
+      requiredPresence: src.requiredPresence,
+      minTension: src.minTension,
+      maxTension: src.maxTension,
+      minAffect: src.minAffect,
+      allowedMoods: src.allowedMoods,
+      localizedImpulse: v.localizedImpulse.trim().slice(0, 220),
+    });
+  }
+
+  const normalized = normalizeLocalizedPrimitives(compiled);
+  if (normalized.length === 0) return { profile, count: 0 };
+
+  const nextProfile = normalizeCharacterProfile({
+    ...profile,
+    localizedPrimitives: normalized,
+    localizedPrimitivesMeta: {
+      worldTag,
+      compiledAt: nowMs,
+      count: normalized.length,
+    },
+    meta: { ...profile.meta, updatedAt: Math.max(profile.meta.updatedAt, nowMs) },
+  });
+
+  return { profile: nextProfile, count: normalized.length };
 }

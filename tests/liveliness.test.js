@@ -139,6 +139,6 @@ describe('PsycheAtlas v1.6 活人感引擎（livelinessEngine）全量单测', (
     const prompt = buildDirectorPrompt(prof, { maxChars: 420, livelinessPlan: plan });
     expect(prompt.length).toBeLessThanOrEqual(420);
     expect(prompt).toContain('嘴硬心软、重承诺');
-    expect(prompt).toContain('潜意识冲动');
+    expect(prompt).toMatch(/潜意识冲动|本轮亲密互动参考/);
   });
 });
