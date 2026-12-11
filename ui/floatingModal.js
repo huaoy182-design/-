@@ -1368,23 +1368,26 @@ export function mountFloatingModal(controller) {
   btnResynthProj.type = 'button';
   const btnApplyProjNow = /** @type {HTMLButtonElement} */ (el('button', 'pa-btn pa-btn-primary', '⚡ 保存并生效到下一句'));
   btnApplyProjNow.type = 'button';
-  bindMobileSafeTap(btnResynthProj, () => {
-    if (!draftProfile) return;
-    const synth = synthesizeLiveProjection(draftProfile);
-    mutateSelected(
-      (d) => {
-        d.liveProjection = {
-          innerThought: synth.innerThought,
-          nextBehavior: synth.nextBehavior,
-          updatedAt: Date.now(),
-          source: 'local',
-          manualOverride: false,
-        };
-      },
-      false,
-      { refreshProjection: false },
-    );
-    showToast('已按当前五层数值重新推演内心想法与后续表现', 'ok');
+  bindMobileSafeTap(btnResynthProj, async () => {
+    if (!selectedCharKey) return;
+    btnResynthProj.disabled = true;
+    const orig = btnResynthProj.textContent;
+    btnResynthProj.textContent = '⏳ 正在结合剧情与数值推演…';
+    try {
+      const res = await controller.resynthesizeLiveProjection(selectedCharKey);
+      if (res?.profile) {
+        draftProfile = normalizeCharacterProfile(res.profile);
+        txtInnerThought.value = draftProfile.liveProjection?.innerThought || '';
+        txtNextBehavior.value = draftProfile.liveProjection?.nextBehavior || '';
+        renderDetail();
+      }
+      showToast(res?.message || '已重新推演内心想法与后续表现', res?.source === 'ai' ? 'ok' : 'ok');
+    } catch (err) {
+      showToast(`推演失败：${err instanceof Error ? err.message : String(err)}`, 'err');
+    } finally {
+      btnResynthProj.textContent = orig;
+      btnResynthProj.disabled = false;
+    }
   });
   bindMobileSafeTap(btnApplyProjNow, async () => {
     if (!selectedCharKey) return;

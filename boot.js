@@ -5,7 +5,7 @@
  * 3. 若首次导入失败自动清空 Promise 允许重试恢复。
  */
 
-export const PSYCHE_ATLAS_VERSION = '2.0.4';
+export const PSYCHE_ATLAS_VERSION = '2.0.5';
 
 /** @type {Promise<any> | null} */
 let mainModulePromise = null;

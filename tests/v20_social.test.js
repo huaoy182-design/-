@@ -5,7 +5,9 @@ import {
   buildBootstrapCoreNarrativePrompt,
   buildBootstrapPsychMetricsPrompt,
   buildFiveLayerBootstrapPrompt,
+  buildLiveProjectionPrompt,
   buildTurnEvaluationPrompt,
+  detectPresentCharacters,
   estimateLocalTurnEvent,
   extractLocalFiveLayerBootstrap,
   hasActivePresenceInProse,
@@ -174,5 +176,31 @@ describe('v2.0.0 微系统社会关系网络（Social Network）验收', () => {
     expect(stepped.profile.lots.discrepancies.length).toBeGreaterThanOrEqual(1);
     const out = buildDirectorPrompt(stepped.profile, { maxChars: 1600 });
     expect(out).toContain('内外反差');
+  });
+
+  it('9. v2.0.5 严格在场隔离：只更新与注入当前场景在场人物，剥离 UpdateVariable JSON，不再把离场角色刷脏', () => {
+    const su = createDefaultCharacterProfile({ characterKey: 'su', characterName: '苏灿灿' });
+    const lu = createDefaultCharacterProfile({ characterKey: 'lu', characterName: '陆梦' });
+    const msgs = [
+      { role: 'assistant', name: 'Story', content: '陆梦在窗边品茶。' },
+      { role: 'user', name: 'User', content: '我离开窗边，去街上找苏灿灿。' },
+      {
+        role: 'assistant',
+        name: 'Story',
+        content: '<UpdateVariable>\n{"name": "陆梦", "affection": 50}\n</UpdateVariable>\n苏灿灿笑着朝你挥手：“你终于来啦！”',
+      },
+    ];
+    // 最新 2 条正文中只有苏灿灿在场，陆梦只出现在旧消息和 <UpdateVariable> JSON 里 -> 严格只判苏灿灿在场！
+    const present = detectPresentCharacters(msgs, [su, lu], 'lu', { strictCurrentScene: true });
+    expect(present.map((p) => p.characterName)).toEqual(['苏灿灿']);
+
+    // estimateLocalTurnEvent 剥离 <UpdateVariable> JSON，演化日志绝不出现 "name": "陆梦"
+    const ev = estimateLocalTurnEvent(su, msgs);
+    expect(ev.summary).not.toContain('"name"');
+    expect(ev.summary).toContain('苏灿灿');
+
+    const projPrompt = buildLiveProjectionPrompt(su, msgs);
+    expect(projPrompt[0].content).toContain('innerThought');
+    expect(projPrompt[1].content).not.toContain('UpdateVariable');
   });
 });

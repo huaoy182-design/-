@@ -34,6 +34,7 @@ import {
   buildBootstrapCoreNarrativePrompt,
   buildBootstrapPsychMetricsPrompt,
   buildFiveLayerBootstrapPrompt,
+  buildLiveProjectionPrompt,
   buildLocalizePrimitivesPrompt,
   buildNewCharacterDiscoveryPrompt,
   buildPrimitiveCompileBatches,
@@ -88,7 +89,20 @@ import {
 import { forceOpenAndResetModal, mountFloatingModal, resetFloatingOrbPosition } from './ui/floatingModal.js';
 import { mountSettingsDrawer } from './ui/settingsDrawer.js';
 
-const UI_VERSION = '2.0.4';
+const UI_VERSION = '2.0.5';
+
+function makeTurnEventId(lastMsg) {
+  const raw = String(lastMsg?.content || '');
+  const prose = extractStoryProse(raw) || raw;
+  let hash = 2166136261;
+  for (let i = 0; i < prose.length; i += 1) {
+    hash ^= prose.charCodeAt(i);
+    hash = Math.imul(hash, 16777619);
+  }
+  const hex = (hash >>> 0).toString(16);
+  const ts = typeof lastMsg?.timestamp === 'number' && lastMsg.timestamp > 0 ? lastMsg.timestamp : 0;
+  return `evt_${prose.length}_${hex}${ts ? `_${ts}` : ''}`;
+}
 
 const runtime = {
   initialized: false,
@@ -664,11 +678,22 @@ export async function psycheAtlasIntercept(chat, contextSize, abort, type) {
       return;
     }
 
-    // 仅基于对话中出现的人物，不再回退读取 SillyTavern 角色卡
-    const preferredKey = runtime.activeCharacterKey || '';
-    let present = detectPresentCharacters(normalizedMsgs, allEnrolled, preferredKey);
+    // 严格只注入当前场景（最近 2 条正文）中真正在场的人物，不在场的人物绝不注入提示词！
+    const present = detectPresentCharacters(normalizedMsgs, allEnrolled, '', { strictCurrentScene: true });
     if (present.length === 0) {
-      present = [allEnrolled[0]];
+      injectDirectorPrompt('', 1);
+      runtime.lastInjectedPrompt = '';
+      runtime.lastInjectionMeta = {
+        ok: true,
+        chars: 0,
+        targets: [],
+        depth: 1,
+        injectedAt: Date.now(),
+        trigger: 'intercept_empty',
+      };
+      runtime.statusMessage = '当前场景无已入库人物在场，已跳过注入';
+      notifyListeners();
+      return;
     }
 
     // 防止在异步等待期间用户切换到了别的聊天
@@ -898,16 +923,13 @@ export async function runPostTurnEvaluation() {
       }
     }
 
-    const present = detectPresentCharacters(
-      recentMessages,
-      allKnown,
-      runtime.currentChatKey === capturedChatKey ? runtime.activeCharacterKey || '' : '',
-    );
+    // 严格只更新当前场景（最近 2 条正文）中真正在场的人物，绝不把不在场人物的日志一起刷脏！
+    const present = detectPresentCharacters(recentMessages, allKnown, '', { strictCurrentScene: true });
     if (present.length === 0) {
       const msg =
         newlyImportedNames.length > 0
           ? `已自动识别并比对世界书导入新人物：${newlyImportedNames.join('、')}`
-          : '本段对话未识别到新出场具名人物（可在世界书添加词条或手动点「＋」添加）';
+          : '本段最新剧情中无已入库人物在场，未更新任何离场角色';
       runtime.statusMessage = msg;
       notifyListeners();
       return { ok: true, imported: newlyImportedNames, message: msg };
@@ -916,7 +938,7 @@ export async function runPostTurnEvaluation() {
     const unlockedPresent = present.filter((p) => !p.manualLocks?.characterLocked);
     const nowMs = Date.now();
     const lastMsg = recentMessages[recentMessages.length - 1];
-    const turnEventId = `evt_${recentMessages.length}_${String(lastMsg?.content || '').slice(0, 24)}`;
+    const turnEventId = makeTurnEventId(lastMsg);
 
     /** @type {Map<string, any>} */
     const aiEventMap = new Map();
@@ -1131,6 +1153,71 @@ export async function unlockAllLocks(characterKey) {
   });
 }
 
+export async function resynthesizeLiveProjection(characterKey, chatKeyOverride = null) {
+  const chatKey = chatKeyOverride || getCurrentChatKey();
+  const key = normalizeCharacterKey(characterKey || runtime.activeCharacterKey || '');
+  if (!key || key === 'default_character') {
+    return { ok: false, source: 'local', profile: null, message: '未选中有效人物' };
+  }
+  const settings = await ensureSettings();
+  const current = await getCharacterProfile(key, { chatKey });
+  const recentMessages = getRecentMessages(4);
+  const nowMs = Date.now();
+  let innerThought = '';
+  let nextBehavior = '';
+  /** @type {'ai' | 'local'} */
+  let source = 'local';
+  let aiError = '';
+
+  if (settings.api.baseUrl && settings.api.model) {
+    const msgs = buildLiveProjectionPrompt(current, recentMessages);
+    const res = await callAtlasLLM(settings, msgs, {
+      timeoutMs: Math.max(Number(settings.api.timeoutMs) || 20000, 30000),
+      maxTokens: 600,
+      useJsonMode: false,
+    });
+    if (res.ok) {
+      const parsed = safeParseJson(res.content);
+      if (parsed.ok && isPlainObject(parsed.data)) {
+        innerThought = typeof parsed.data.innerThought === 'string' ? parsed.data.innerThought.trim() : '';
+        nextBehavior = typeof parsed.data.nextBehavior === 'string' ? parsed.data.nextBehavior.trim() : '';
+        if (innerThought || nextBehavior) source = 'ai';
+      } else {
+        aiError = parsed.error || 'JSON解析失败';
+      }
+    } else {
+      aiError = res.error || '接口调用失败';
+    }
+  }
+
+  const fallback = synthesizeLiveProjection(current);
+  const nextProf = normalizeCharacterProfile(
+    {
+      ...current,
+      liveProjection: {
+        innerThought: (innerThought || fallback.innerThought).slice(0, 320),
+        nextBehavior: (nextBehavior || fallback.nextBehavior).slice(0, 320),
+        updatedAt: nowMs,
+        source,
+        manualOverride: false,
+      },
+      meta: { ...current.meta, updatedAt: Math.max(current.meta.updatedAt, nowMs) },
+    },
+    { chatKey, now: nowMs },
+  );
+  const saved = await saveCharacterProfile(key, nextProf, chatKey);
+  syncLiveInjectionIfActive(saved);
+  const msg =
+    source === 'ai'
+      ? `✅ AI已结合最新剧情与当前数值重新推演「${saved.characterName}」的内心想法与行动`
+      : aiError
+        ? `已按本地数值重新推演（AI推演失败：${aiError}）`
+        : `已按当前五层数值重新推演「${saved.characterName}」的内心想法与行动`;
+  runtime.statusMessage = msg;
+  notifyListeners();
+  return { ok: true, source, profile: saved, message: msg };
+}
+
 export async function applyManualInjectionNow(characterKey) {
   const settings = await ensureSettings();
   const chatKey = getCurrentChatKey();
@@ -1226,6 +1313,7 @@ export const psycheAtlasController = Object.freeze({
   toggleCharacterManualLock,
   togglePathLock,
   unlockAllLocks,
+  resynthesizeLiveProjection,
   applyManualInjectionNow,
   updateSettings,
   indexApiModels,
