@@ -800,28 +800,36 @@ export function mountFloatingModal(controller) {
     min: 0,
     max: 100,
     color: '#f472b6',
+    lockPath: 'attachment.anxiety',
     onValue: (v, deb) => mutateSelected((d) => { d.layer3_adaptations.attachment.anxiety = v; }, deb),
+    onToggleLock: handleToggleLock,
   });
   const slAttAvd = createPrecisionSlider({
     label: '依恋回避',
     min: 0,
     max: 100,
     color: '#60a5fa',
+    lockPath: 'attachment.avoidance',
     onValue: (v, deb) => mutateSelected((d) => { d.layer3_adaptations.attachment.avoidance = v; }, deb),
+    onToggleLock: handleToggleLock,
   });
   const slIpcAgency = createPrecisionSlider({
     label: 'IPC 支配–顺从',
     min: -100,
     max: 100,
     color: '#fb923c',
+    lockPath: 'ipc.agency',
     onValue: (v, deb) => mutateSelected((d) => { d.layer3_adaptations.ipc.agency = v; }, deb),
+    onToggleLock: handleToggleLock,
   });
   const slIpcComm = createPrecisionSlider({
     label: 'IPC 友善–敌对',
     min: -100,
     max: 100,
     color: '#34d399',
+    lockPath: 'ipc.communion',
     onValue: (v, deb) => mutateSelected((d) => { d.layer3_adaptations.ipc.communion = v; }, deb),
+    onToggleLock: handleToggleLock,
   });
   const slSchOpen = createPrecisionSlider({
     label: '价值观：开放变革 ↔ 保守',
@@ -1558,10 +1566,10 @@ export function mountFloatingModal(controller) {
     }
     if (document.activeElement !== txtTraitNotes) txtTraitNotes.value = p.layer2_traits.traitExpressionNotes || '';
 
-    slAttAnx.sync(p.layer3_adaptations.attachment.anxiety, false);
-    slAttAvd.sync(p.layer3_adaptations.attachment.avoidance, false);
-    slIpcAgency.sync(p.layer3_adaptations.ipc.agency, false);
-    slIpcComm.sync(p.layer3_adaptations.ipc.communion, false);
+    slAttAnx.sync(p.layer3_adaptations.attachment.anxiety, allLocked || lockSet.has('attachment.anxiety'));
+    slAttAvd.sync(p.layer3_adaptations.attachment.avoidance, allLocked || lockSet.has('attachment.avoidance'));
+    slIpcAgency.sync(p.layer3_adaptations.ipc.agency, allLocked || lockSet.has('ipc.agency'));
+    slIpcComm.sync(p.layer3_adaptations.ipc.communion, allLocked || lockSet.has('ipc.communion'));
     slSchOpen.sync(p.layer3_adaptations.schwartz.opennessVsConservation, false);
     slSchTrans.sync(p.layer3_adaptations.schwartz.transcendenceVsEnhancement, false);
     if (document.activeElement !== inpPriorityVals) inpPriorityVals.value = (p.layer3_adaptations.schwartz.priorityValues || []).join(', ');

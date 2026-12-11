@@ -472,7 +472,60 @@ describe('PsycheAtlas 心象图谱端到端闭环与静态架构守卫验收', (
     expect(finalPrompt).toContain('往街角茶楼方向带路');
   });
 
-  it('5. 静态架构守卫：零运行时依赖、全相对 .js 导入、core 零宿主耦合、CSS 全 .pa- 命名空间', () => {
+  it('5. 多角色同轮分化测试：同一轮对话中不同角色按各自情景独立演化适应机制（依恋/IPC/情绪/心声）', async () => {
+    const mockChat = [];
+    globalThis.SillyTavern = {
+      getContext: () => ({
+        characterId: 0,
+        chatId: 'multi_char_scene_chat',
+        getCurrentChatId: () => 'multi_char_scene_chat',
+        name2: '群像场景',
+        characters: [{ name: '群像场景', avatar: 'scene.png', description: '' }],
+        chat: mockChat,
+        extension_prompt_types: { IN_CHAT: 1 },
+        extension_prompt_roles: { SYSTEM: 0 },
+        setExtensionPrompt: () => {},
+        event_types: {},
+        eventSource: { on() {}, off() {} },
+      }),
+    };
+
+    await updateSettings(createDefaultSettings({ autoEnrollOnChat: false, api: { baseUrl: '', apiKey: '', model: '' } }));
+    await initPsycheAtlas();
+    const chatKey = getCurrentChatKey();
+
+    await ensureCharacterProfile('苏灿灿', '苏灿灿');
+    await ensureCharacterProfile('陆梦', '陆梦');
+    const suBefore = await getCharacterProfile('苏灿灿', { chatKey });
+    const luBefore = await getCharacterProfile('陆梦', { chatKey });
+
+    // 同一轮对话里：苏灿灿受到支持与认可，陆梦遭到拒绝与冷落
+    mockChat.push({
+      is_user: true,
+      name: 'User',
+      mes: '苏灿灿你做得好，我陪你一起处理这件事。至于陆梦，我拒绝你的提议，别再插手了。',
+    });
+    await runPostTurnEvaluation();
+
+    const suAfter = await getCharacterProfile('苏灿灿', { chatKey });
+    const luAfter = await getCharacterProfile('陆梦', { chatKey });
+
+    // 苏灿灿：正向变化（依恋焦虑下降、IPC友善上升、效价上升）
+    expect(suAfter.layer3_adaptations.attachment.anxiety).toBeLessThan(suBefore.layer3_adaptations.attachment.anxiety);
+    expect(suAfter.layer3_adaptations.ipc.communion).toBeGreaterThan(suBefore.layer3_adaptations.ipc.communion);
+    expect(suAfter.layer3_adaptations.state.valence).toBeGreaterThan(suBefore.layer3_adaptations.state.valence);
+
+    // 陆梦：负向防卫变化（依恋焦虑上升、依恋回避上升、IPC友善下降、张力上升）
+    expect(luAfter.layer3_adaptations.attachment.anxiety).toBeGreaterThan(luBefore.layer3_adaptations.attachment.anxiety);
+    expect(luAfter.layer3_adaptations.attachment.avoidance).toBeGreaterThan(luBefore.layer3_adaptations.attachment.avoidance);
+    expect(luAfter.layer3_adaptations.ipc.communion).toBeLessThan(luBefore.layer3_adaptations.ipc.communion);
+    expect(luAfter.layer3_adaptations.state.tension).toBeGreaterThan(luBefore.layer3_adaptations.state.tension);
+
+    // 两者内心想法各不相同
+    expect(suAfter.liveProjection.innerThought).not.toBe(luAfter.liveProjection.innerThought);
+  });
+
+  it('6. 静态架构守卫：零运行时依赖、全相对 .js 导入、core 零宿主耦合、CSS 全 .pa- 命名空间', () => {
     const pkg = JSON.parse(readFileSync(resolve(ROOT_DIR, 'package.json'), 'utf8'));
     expect(pkg.dependencies).toBeUndefined();
     expect(Object.keys(pkg.devDependencies || {})).toEqual(['vitest']);

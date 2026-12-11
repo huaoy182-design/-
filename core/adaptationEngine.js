@@ -141,7 +141,66 @@ export function stepPsycheTurn(profile, event = {}, options = {}) {
     const activation = boundedStep(schema.activation, target, { min: 0, max: 100, defaultVal: 15 }, intensity > 0 ? 0.38 * intensity : 0.18);
     return { ...schema, activation };
   });
-  const stagedProfile = { ...profile, layer3_adaptations: { ...adaptations, state: nextState, schemas } };
+
+  // 适应机制慢变量情景漂移：每个角色按自身气质/特质与本轮专属情景线索独立微调（单轮严格限幅防跳变）
+  const drift = event?.adaptationDrift && typeof event.adaptationDrift === 'object' ? event.adaptationDrift : {};
+  const rej = strongestCueIntensity(cues, ['rejection', 'relatedness_thwart', 'public_criticism']);
+  const intr = strongestCueIntensity(cues, ['intrusion', 'autonomy_thwart', 'direct_threat']);
+  const rep = strongestCueIntensity(cues, ['sincere_repair', 'relatedness_support']);
+  const autSup = strongestCueIntensity(cues, ['autonomy_support', 'competence_support', 'reward']);
+  const compThw = strongestCueIntensity(cues, ['competence_thwart', 'direct_threat', 'public_criticism']);
+
+  const sensGain = 0.75 + 0.5 * (clamp(profile.layer2_traits?.hexaco?.emotionality, 0, 100, 50) / 100);
+  const fffsGain = 0.75 + 0.5 * (clamp(profile.layer1_temperament?.fffs, 0, 100, 50) / 100);
+  const basGain = 0.75 + 0.5 * (clamp(profile.layer1_temperament?.bas, 0, 100, 50) / 100);
+  const agrGain = 0.75 + 0.5 * (clamp(profile.layer2_traits?.hexaco?.agreeableness, 0, 100, 50) / 100);
+
+  const calcAnxDelta = clamp(
+    (rej * 2.2 * sensGain - rep * 1.8 * agrGain) + clamp(drift.anxietyDelta, -2.5, 2.5, 0),
+    -2.5,
+    2.5,
+    0,
+  );
+  const calcAvdDelta = clamp(
+    ((intr * 2.0 + rej * 1.0) * fffsGain - (rep * 1.4 + autSup * 1.0) * agrGain) + clamp(drift.avoidanceDelta, -2.5, 2.5, 0),
+    -2.5,
+    2.5,
+    0,
+  );
+  const calcAgencyDelta = clamp(
+    (autSup * 2.4 * basGain - compThw * 2.4 * fffsGain) + clamp(drift.agencyDelta, -3, 3, 0),
+    -3,
+    3,
+    0,
+  );
+  const calcCommDelta = clamp(
+    (rep * 2.5 * agrGain - (rej * 2.2 + intr * 1.6) * (1.5 - agrGain * 0.5)) + clamp(drift.communionDelta, -3, 3, 0),
+    -3,
+    3,
+    0,
+  );
+
+  const nextAttachment = {
+    anxiety: isLocked('attachment') || isLocked('attachment.anxiety')
+      ? attachment.anxiety
+      : round1(clamp(attachment.anxiety + calcAnxDelta, 0, 100, 40)),
+    avoidance: isLocked('attachment') || isLocked('attachment.avoidance')
+      ? attachment.avoidance
+      : round1(clamp(attachment.avoidance + calcAvdDelta, 0, 100, 40)),
+  };
+  const nextIpc = {
+    agency: isLocked('ipc') || isLocked('ipc.agency')
+      ? adaptations.ipc.agency
+      : round1(clamp(adaptations.ipc.agency + calcAgencyDelta, -100, 100, 0)),
+    communion: isLocked('ipc') || isLocked('ipc.communion')
+      ? adaptations.ipc.communion
+      : round1(clamp(adaptations.ipc.communion + calcCommDelta, -100, 100, 0)),
+  };
+
+  const stagedProfile = {
+    ...profile,
+    layer3_adaptations: { ...adaptations, state: nextState, attachment: nextAttachment, ipc: nextIpc, schemas },
+  };
   const capsReport = evaluateCapsRules(stagedProfile, cues, currentTurn);
   const narrativeAnchor = recallNarrativeAnchor(profile, cues, event.summary);
   const now = Math.floor(clamp(options.now, 1, Number.MAX_SAFE_INTEGER, profile.meta.updatedAt + 1));

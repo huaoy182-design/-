@@ -596,6 +596,7 @@ export async function runPostTurnEvaluation() {
           aiEventMap.set(target.characterKey, {
             eventId: turnEventId,
             cues: Array.isArray(item.cues) ? item.cues : [],
+            adaptationDrift: isPlainObject(item.adaptationDrift) ? item.adaptationDrift : null,
             summary: typeof item.summary === 'string' ? item.summary : '',
             lotsRecords: Array.isArray(item.lotsRecords) ? item.lotsRecords : [],
             innerThought: typeof item.innerThought === 'string' ? item.innerThought.trim() : '',
