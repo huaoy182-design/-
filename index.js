@@ -89,7 +89,7 @@ import {
 import { forceOpenAndResetModal, mountFloatingModal, resetFloatingOrbPosition } from './ui/floatingModal.js';
 import { mountSettingsDrawer } from './ui/settingsDrawer.js';
 
-const UI_VERSION = '2.0.5';
+const UI_VERSION = '2.0.6';
 
 function makeTurnEventId(lastMsg) {
   const raw = String(lastMsg?.content || '');

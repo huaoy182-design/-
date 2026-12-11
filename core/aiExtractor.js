@@ -411,7 +411,7 @@ function hasAffirmativeSignal(text, pattern) {
 
 export function extractLocalFiveLayerBootstrap(characterName, rawLoreText, relatedLoreText = '') {
   const lore = typeof rawLoreText === 'string' ? rawLoreText.trim() : '';
-  const cleanedLore = lore.replace(/【[^】]{1,40}】/g, ' ').trim();
+  const cleanedLore = lore.replace(/【[^】]{1,240}】/g, ' ').trim();
   const signals = LORE_SIGNALS.filter(({ pattern }) => hasAffirmativeSignal(cleanedLore, pattern));
   const combine = (key) => Object.assign({}, ...signals.map((signal) => signal[key]));
   const sentences = (cleanedLore.match(/[^。！？.!?\r\n]+[。！？.!?]?/g) || [])

@@ -558,8 +558,19 @@ export function mountFloatingModal(controller) {
   let selectedCharKey = null;
   /** @type {any} */
   let draftProfile = null;
+  /** @type {Array<any>} */
+  let cachedChars = [];
   /** @type {ReturnType<typeof setTimeout> | null} */
   let saveTimer = null;
+
+  const openDetailByKey = (charKey) => {
+    const target = cachedChars.find((c) => c.characterKey === charKey);
+    if (!target) return;
+    selectedCharKey = target.characterKey;
+    draftProfile = normalizeCharacterProfile(target);
+    setView('detail');
+    renderDetail();
+  };
 
   const setView = (v) => {
     currentView = v;
@@ -2227,7 +2238,7 @@ export function mountFloatingModal(controller) {
         }
 
         // 查找该关联人物是否已在当前聊天建档
-        const linkedProf = profiles.find(
+        const linkedProf = cachedChars.find(
           (cand) => cand.characterName.toLowerCase() === rel.targetName.toLowerCase(),
         );
 
@@ -2235,7 +2246,7 @@ export function mountFloatingModal(controller) {
         if (linkedProf) {
           g.style.cursor = 'pointer';
           g.addEventListener('click', () => {
-            openDetail(linkedProf.characterKey);
+            openDetailByKey(linkedProf.characterKey);
           });
         }
         const circle = document.createElementNS(SVG_NS, 'circle');
@@ -2292,7 +2303,7 @@ export function mountFloatingModal(controller) {
         top.appendChild(left);
 
         const right = el('div', 'pa-row');
-        const linkedProf = profiles.find(
+        const linkedProf = cachedChars.find(
           (cand) => cand.characterName.toLowerCase() === rel.targetName.toLowerCase(),
         );
         if (linkedProf) {
@@ -2301,7 +2312,7 @@ export function mountFloatingModal(controller) {
           btnJump.style.minHeight = '26px';
           btnJump.style.padding = '2px 8px';
           btnJump.style.fontSize = '11px';
-          bindMobileSafeTap(btnJump, () => openDetail(linkedProf.characterKey));
+          bindMobileSafeTap(btnJump, () => openDetailByKey(linkedProf.characterKey));
           right.appendChild(btnJump);
         }
         const del = /** @type {HTMLButtonElement} */ (el('button', 'pa-btn pa-btn-danger', '删'));
@@ -2406,6 +2417,7 @@ export function mountFloatingModal(controller) {
     fabOrb.classList.toggle('pa-active', isOpen);
 
     const allChars = await controller.getAllCharacters();
+    cachedChars = Array.isArray(allChars) ? allChars : [];
     if (allChars.length > 0) {
       fabBadge.textContent = String(allChars.length);
       fabBadge.classList.remove('pa-hidden');
