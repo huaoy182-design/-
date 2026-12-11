@@ -54,7 +54,7 @@ function directorDetails(profile, options) {
   const theme = { agency: '守住选择权', communion: '试探关系能否承受真话', dual: '在自主与联结之间作选择' }[anchor?.themeFocus];
   const narrativeHint = sceneHint || toneHint ? [sceneHint && `借「${sceneHint}」的余韵`, toneHint, theme,
     anchor && compact(anchor.autobiographicalReasoning, 52), '只从措辞或动作带出'].filter(Boolean).join('，') : '';
-  const { presenting, protective } = evaluateFivePContext(profile, cues, recentText);
+  const { presenting, precipitating, perpetuating, protective } = evaluateFivePContext(profile, cues, recentText);
   const brake = round1(clamp(report?.temperamentReport?.brakeCapacity ?? profile.layer1_temperament.effortfulControl, 0, 100, 50));
   const extreme = state.tension >= 80 || state.valence <= -70;
   const traits = report?.traitBiases ?? computeTraitBiases(profile);
@@ -73,12 +73,32 @@ function directorDetails(profile, options) {
   const primary = extreme ? `先拉开距离、缩短回应；缓过来后再${stance}` : stance;
   const traitNote = compact(profile.layer2_traits.traitExpressionNotes, 56);
   const coreSummary = compact(profile.immutableCore?.summary, 480);
-  const motiveGap = compact(profile.layer3_adaptations.implicitMotives?.explicitVsImplicitGap, 56);
+  const imp = profile.layer3_adaptations.implicitMotives || {};
+  const motiveGap = compact(imp.explicitVsImplicitGap, 56);
+  const topMotive = [
+    { key: '成就追求', val: Number(imp.nAch) || 0 },
+    { key: '掌控/影响力', val: Number(imp.nPow) || 0 },
+    { key: '亲密归属', val: Number(imp.nAff) || 0 },
+  ].sort((a, b) => b.val - a.val)[0];
+  const motiveDrive = topMotive && topMotive.val >= 70 ? `内隐动机偏重${topMotive.key}(${Math.round(topMotive.val)})` : '';
+  const att = profile.layer3_adaptations.attachment || {};
+  const attHint =
+    (Number(att.anxiety) || 0) >= 65 && (Number(att.avoidance) || 0) >= 65
+      ? '恐惧型依恋（既怕被抛弃又抗拒过度贴近）'
+      : (Number(att.anxiety) || 0) >= 65
+        ? `依恋焦虑偏高(${Math.round(att.anxiety)}，怕被冷落、易暗中试探安全感)`
+        : (Number(att.avoidance) || 0) >= 65
+          ? `依恋回避偏高(${Math.round(att.avoidance)}，靠得太近时本能抽离设防)`
+          : '';
   const microEco = compact(profile.layer5_ecology5p.ecology?.microsystem, 44);
   const boundary = ['努力控制' + brake, extreme ? '张力过高时先止损，暂缓复杂解释或重大承诺' : '通过语气和动作表现心理变化',
+    attHint,
+    motiveDrive,
     traitNote && `表达底色「${traitNote}」`,
     motiveGap && `表里动机「${motiveGap}」`,
     presenting && `当前处境「${compact(presenting, 60)}」`,
+    precipitating?.[0] && `触发压力「${compact(precipitating[0], 48)}」`,
+    perpetuating?.[0] && `惯性循环「${compact(perpetuating[0], 48)}」`,
     !presenting && microEco && `所处环境「${microEco}」`,
     protective[0] && `可借力「${compact(protective[0], 60)}」`].filter(Boolean).join('；');
 

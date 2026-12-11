@@ -21,7 +21,9 @@ import { buildDirectorPrompt, synthesizeLiveProjection } from './core/directorBu
 import {
   appendCasualMemory,
   buildLivelinessTurnPlan,
+  deriveMoodTag,
   extractInnerThoughtTag,
+  selectAddressTerm,
   synthesizeDailyLifeSlice,
 } from './core/livelinessEngine.js';
 import { syncLongTermAffectFromSources } from './core/affectSyncEngine.js';
@@ -84,7 +86,7 @@ import {
 import { forceOpenAndResetModal, mountFloatingModal, resetFloatingOrbPosition } from './ui/floatingModal.js';
 import { mountSettingsDrawer } from './ui/settingsDrawer.js';
 
-const UI_VERSION = '2.0.0';
+const UI_VERSION = '2.0.1';
 
 const runtime = {
   initialized: false,
@@ -643,13 +645,28 @@ export async function psycheAtlasIntercept(chat, contextSize, abort, type) {
 
     const perBudget = Math.floor(settings.maxPromptChars / targets.length);
     const blocks = targets
-      .map((prof, idx) =>
-        buildDirectorPrompt(prof, {
+      .map((prof, idx) => {
+        if (idx === 0) {
+          return buildDirectorPrompt(prof, {
+            maxChars: perBudget,
+            recentText,
+            livelinessPlan: livePlan,
+          });
+        }
+        // 多角色同场时，次要角色必须独立计算自身气场与称呼，绝不复用主角色的 moodInfo/addressChoice
+        const ownMood = deriveMoodTag(prof);
+        const ownAddr = selectAddressTerm(prof, ownMood);
+        return buildDirectorPrompt(prof, {
           maxChars: perBudget,
           recentText,
-          livelinessPlan: idx === 0 ? livePlan : { ...livePlan, impulse: { triggered: false, promptLine: '' } },
-        }),
-      )
+          livelinessPlan: {
+            ...livePlan,
+            moodInfo: ownMood,
+            addressChoice: ownAddr,
+            impulse: { triggered: false, promptLine: '' },
+          },
+        });
+      })
       .filter(Boolean);
     const promptText = blocks.join('\n\n').slice(0, settings.maxPromptChars);
 

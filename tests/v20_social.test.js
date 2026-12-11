@@ -85,4 +85,22 @@ describe('v2.0.0 微系统社会关系网络（Social Network）验收', () => {
     expect(out).toContain('母亲·林夫人');
     expect(out).toContain('对方强势');
   });
+
+  it('5. 依恋滑块、内隐动机(nAch/nPow/nAff)与 5P 诱发/维持因素均真实作用于导演提示词（非表面形式）', () => {
+    const base = createDefaultCharacterProfile({ characterKey: 'test_real', characterName: '沈墨' });
+    base.layer3_adaptations.attachment.anxiety = 82;
+    base.layer3_adaptations.implicitMotives.nPow = 86;
+    base.layer5_ecology5p.sceneFriction = 68;
+    base.layer5_ecology5p.fiveP.precipitating = ['被当众质疑能力'];
+    base.layer5_ecology5p.fiveP.perpetuating = ['习惯用冷嘲掩饰不安'];
+
+    const out = buildDirectorPrompt(base, {
+      maxChars: 1800,
+      recentText: '你刚才被当众质疑能力了',
+    });
+    expect(out).toContain('依恋焦虑偏高');
+    expect(out).toContain('内隐动机偏重掌控/影响力');
+    expect(out).toContain('触发压力');
+    expect(out).toContain('惯性循环');
+  });
 });
