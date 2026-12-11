@@ -15,6 +15,8 @@ import {
   HEXACO_SPECS,
   LIVE_STATE_KEYS,
   LIVE_STATE_SPECS,
+  LONG_TERM_AFFECT_KEYS,
+  LONG_TERM_AFFECT_SPECS,
   LOTS_SOURCES,
   NARRATIVE_THEMES,
   NARRATIVE_TONES,
@@ -453,14 +455,23 @@ export function mountFloatingModal(controller) {
   // ==================== 1. 小手机首页（按当前聊天自动隔离，绝不读取角色卡到界面） ====================
   const chatHeaderRow = el('div', 'pa-row-between');
   const chatScopePill = el('span', 'pa-chat-pill', '💬 当前聊天 · 自动隔离');
+  const homeActionRow = el('div', 'pa-btn-row');
+  const btnPurgeNonPerson = /** @type {HTMLButtonElement} */ (
+    el('button', 'pa-phone-icon-btn pa-tap', '🧹 清理非人名')
+  );
+  btnPurgeNonPerson.type = 'button';
+  btnPurgeNonPerson.style.fontSize = '11px';
+  btnPurgeNonPerson.style.minHeight = '28px';
   const btnScanDialogue = /** @type {HTMLButtonElement} */ (
     el('button', 'pa-phone-icon-btn pa-tap', '🔎 扫描出场人物')
   );
   btnScanDialogue.type = 'button';
   btnScanDialogue.style.fontSize = '11px';
   btnScanDialogue.style.minHeight = '28px';
+  homeActionRow.appendChild(btnPurgeNonPerson);
+  homeActionRow.appendChild(btnScanDialogue);
   chatHeaderRow.appendChild(chatScopePill);
-  chatHeaderRow.appendChild(btnScanDialogue);
+  chatHeaderRow.appendChild(homeActionRow);
   viewHome.appendChild(chatHeaderRow);
 
   const addFormCard = el('div', 'pa-card pa-hidden');
@@ -1296,6 +1307,40 @@ export function mountFloatingModal(controller) {
   );
   detailTabs.projection.body.appendChild(projCard);
 
+  // --- 长期情感底色（角色卡有则时刻同步，没有则插件自主慢速演化） ---
+  const ltCard = el('div', 'pa-card');
+  ltCard.appendChild(el('div', 'pa-section-title', '💗 长期情感底色（卡同步 / 自主演化）'));
+  /** @type {Record<string, { slider: ReturnType<typeof createPrecisionSlider>, badge: HTMLElement }>} */
+  const ltControls = {};
+  for (const k of LONG_TERM_AFFECT_KEYS) {
+    const sp = LONG_TERM_AFFECT_SPECS[k];
+    const badge = el('span', 'pa-badge', '🧠 自主演化');
+    const slider = createPrecisionSlider({
+      label: sp.label,
+      min: sp.min,
+      max: sp.max,
+      color: sp.color,
+      lockPath: `longTermAffect.${k}`,
+      onValue: (v, deb) =>
+        mutateSelected((d) => {
+          d.longTermAffect[k] = v;
+          if (k === 'affection') d.rapport.intimacy = v;
+          if (k === 'dependence') d.rapport.dependence = v;
+        }, deb),
+      onToggleLock: handleToggleLock,
+    });
+    const headRow = slider.el.querySelector('.pa-slider-head');
+    if (headRow) headRow.appendChild(badge);
+    ltControls[k] = { slider, badge };
+    ltCard.appendChild(slider.el);
+  }
+  const ltExtrasBox = el('div', 'pa-row-between');
+  ltCard.appendChild(ltExtrasBox);
+  ltCard.appendChild(
+    el('div', 'pa-muted', '规则：若酒馆变量或回复状态栏已有某属性，将自动标记「🔗 卡同步」时刻对齐；没有的维度由插件按每轮情景慢速自主演化。'),
+  );
+  detailTabs.projection.body.appendChild(ltCard);
+
   // --- 活人感：关系表现、角色称呼谱、生活切片与本轮脉冲观测 ---
   const rapCard = el('div', 'pa-card');
   const rapHead = el('div', 'pa-row-between');
@@ -1823,6 +1868,28 @@ export function mountFloatingModal(controller) {
         ? `最近脉冲（第 ${trace.turnIndex} 轮 · ${trace.characterName}）：[${trace.impulseLabel}]`
         : '最近脉冲：本轮未触发（处于自然对话节奏或冷却中）';
 
+    const lt = p.longTermAffect || {};
+    for (const k of LONG_TERM_AFFECT_KEYS) {
+      const ctrl = ltControls[k];
+      if (!ctrl) continue;
+      ctrl.slider.sync(lt[k] ?? LONG_TERM_AFFECT_SPECS[k].defaultVal, allLocked || lockSet.has(`longTermAffect.${k}`));
+      const meta = lt.syncMeta?.[k];
+      if (meta?.mode === 'synced') {
+        ctrl.badge.className = 'pa-badge pa-badge-ok';
+        ctrl.badge.textContent = meta.sourceKey ? `🔗 同步:${meta.sourceKey}` : '🔗 卡同步';
+      } else {
+        ctrl.badge.className = 'pa-badge';
+        ctrl.badge.textContent = '🧠 自主演化';
+      }
+    }
+    clear(ltExtrasBox);
+    const extras = Array.isArray(lt.syncedExtras) ? lt.syncedExtras : [];
+    if (extras.length > 0) {
+      for (const ex of extras) {
+        ltExtrasBox.appendChild(el('span', 'pa-badge pa-badge-ok', `🔗 ${ex.key}: ${fmtScore(ex.value)}`));
+      }
+    }
+
     const rap = p.rapport || { intimacy: 20, playfulness: 40, dependence: 20, addressLadder: [], lifeSlice: { text: '' } };
     slRapIntimacy.sync(rap.intimacy, allLocked || lockSet.has('rapport.intimacy'));
     slRapPlay.sync(rap.playfulness, allLocked || lockSet.has('rapport.playfulness'));
@@ -2257,6 +2324,18 @@ export function mountFloatingModal(controller) {
   };
   bindMobileSafeTap(btnScanDialogue, () => runDialogueScan(btnScanDialogue));
   bindMobileSafeTap(btnEmptyScan, () => runDialogueScan(btnEmptyScan));
+  bindMobileSafeTap(btnPurgeNonPerson, async () => {
+    btnPurgeNonPerson.disabled = true;
+    try {
+      const res = await controller.purgeNonPersonProfiles();
+      showToast(res?.message || '清理完成', 'ok');
+      await refreshPhone();
+    } catch (err) {
+      showToast(`清理失败：${err instanceof Error ? err.message : String(err)}`, 'err');
+    } finally {
+      btnPurgeNonPerson.disabled = false;
+    }
+  });
 
   bindMobileSafeTap(btnNavDelete, async () => {
     if (!selectedCharKey) return;

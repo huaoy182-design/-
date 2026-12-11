@@ -531,6 +531,42 @@ export async function readCharacterLoreText(options = {}) {
   };
 }
 
+/**
+ * 读取当前聊天的酒馆变量树（兼容 TavernHelper / MVU stat_data / chatMetadata.variables），
+ * 仅用于同步已出场人物的角色卡原生属性，绝不向界面暴露未出场角色卡。
+ * @returns {Record<string, any>}
+ */
+export function readHostVariables() {
+  /** @type {Record<string, any>} */
+  const merged = {};
+  const ctx = getSTContext();
+
+  try {
+    const helper = typeof globalThis !== 'undefined' ? globalThis.TavernHelper : null;
+    if (helper && typeof helper.getVariables === 'function') {
+      const chatVars = helper.getVariables({ type: 'chat' });
+      if (isPlainObject(chatVars)) Object.assign(merged, chatVars);
+    }
+  } catch {
+    // ignore
+  }
+
+  try {
+    if (isPlainObject(ctx?.chatMetadata?.variables)) {
+      Object.assign(merged, ctx.chatMetadata.variables);
+    } else if (isPlainObject(ctx?.chat_metadata?.variables)) {
+      Object.assign(merged, ctx.chat_metadata.variables);
+    }
+    if (isPlainObject(ctx?.variables?.local)) {
+      Object.assign(merged, ctx.variables.local);
+    }
+  } catch {
+    // ignore
+  }
+
+  return merged;
+}
+
 export function injectDirectorPrompt(promptText, depth = 1) {
   const ctx = getSTContext();
   if (!ctx || typeof ctx.setExtensionPrompt !== 'function') return false;

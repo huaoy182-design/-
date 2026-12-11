@@ -1,9 +1,10 @@
 import {
   clamp, round1, GROSS_STAGES, GROSS_STAGE_KEYS, VAILLANT_LEVEL_KEYS,
-  LIVE_STATE_SPECS, SDT_SPECS, normalizeLots, normalizeHistoryEntry, normalizeRapport,
+  LIVE_STATE_SPECS, SDT_SPECS, normalizeLots, normalizeHistoryEntry, normalizeRapport, normalizeLongTermAffect,
 } from './schema.js';
 import { computeTraitBiases, evaluateTemperamentResponse, strongestCueIntensity } from './temperamentTrait.js';
 import { evaluateFivePContext, matchCueStrength, recallNarrativeAnchor, summarizeLotsEvidence } from './narrativeLots.js';
+import { evolveAutonomousLongTermAffect } from './affectSyncEngine.js';
 
 export function evaluateCapsRules(profile, cues, currentTurn) {
   const { state, schemas = [], capsRules = [] } = profile.layer3_adaptations;
@@ -101,22 +102,31 @@ export function stepPsycheTurn(profile, event = {}, options = {}) {
   const traitBiases = computeTraitBiases(profile);
   const fiveP = evaluateFivePContext(profile, cues, event.summary);
 
+  const lt = normalizeLongTermAffect(profile.longTermAffect, profile.rapport);
   const socialThreat = strongestCueIntensity(cues, ['rejection', 'intrusion', 'relatedness_thwart']);
   const thwart = strongestCueIntensity(cues, ['autonomy_thwart', 'competence_thwart', 'relatedness_thwart']);
   const support = strongestCueIntensity(cues, ['autonomy_support', 'competence_support', 'relatedness_support', 'sincere_repair']);
-  const attachmentDrive = socialThreat * (0.18 * clamp(attachment.anxiety, 0, 100, 40) + 0.12 * clamp(attachment.avoidance, 0, 100, 40));
+
+  // 长期情感底色向下调制短期反应：
+  // 高好感+高依赖会放大被冷落时的刺痛，也会加速安抚后的修复；高欲望微抬唤醒基底；高信任缓和戒备
+  const depThreatBoost = socialThreat * ((lt.dependence + lt.affection) / 200) * 10;
+  const trustBuffer = (lt.trust / 100) * 0.12;
+  const repairBoost = support * ((lt.affection + lt.dependence) / 200) * 12;
+
+  const attachmentDrive = socialThreat * (0.18 * clamp(attachment.anxiety, 0, 100, 40) + 0.12 * clamp(attachment.avoidance, 0, 100, 40)) + depThreatBoost;
   const friction = clamp(ecology.sceneFriction, 0, 100, 20) / 100;
   const availableSupport = clamp(ecology.availableSupport, 0, 100, 50) / 100;
   const pressure = Math.max(temperamentReport.negativeGain, thwart * 65) + attachmentDrive;
   const stress = clamp(Math.max(state.tension, pressure), 0, 100, 18);
   const copingReport = selectGrossAndVaillant(profile, stress, cues);
   const reappraisal = copingReport.grossStage === 'cognitive_reappraisal' ? 0.78 : 1;
-  const negative = clamp(pressure * (1 + 0.35 * friction - 0.25 * availableSupport) * reappraisal, 0, 100);
-  const positive = clamp(Math.max(temperamentReport.positiveGain, support * 65), 0, 100);
+  const negative = clamp(pressure * (1 + 0.35 * friction - 0.25 * availableSupport - trustBuffer) * reappraisal, 0, 100);
+  const positive = clamp(Math.max(temperamentReport.positiveGain, support * 65) + repairBoost, 0, 100);
   const netDrive = positive - negative;
+  const desireArousalLift = (lt.desire / 100) * 8;
   const targets = {
     valence: netDrive,
-    arousal: LIVE_STATE_SPECS.arousal.defaultVal + Math.max(negative * 0.7, positive * 0.45),
+    arousal: LIVE_STATE_SPECS.arousal.defaultVal + desireArousalLift + Math.max(negative * 0.7, positive * 0.45),
     energy: LIVE_STATE_SPECS.energy.defaultVal + positive * 0.2 - negative * 0.55,
     tension: LIVE_STATE_SPECS.tension.defaultVal + negative * 0.9 - positive * 0.2,
   };
@@ -167,8 +177,10 @@ export function stepPsycheTurn(profile, event = {}, options = {}) {
     2.5,
     0,
   );
+  // 高被掌控度在高压下压低反抗主导冲动
+  const subDamp = lt.submission >= 55 && (intr > 0 || compThw > 0) ? -((lt.submission - 50) / 50) * 1.2 : 0;
   const calcAgencyDelta = clamp(
-    (autSup * 2.4 * basGain - compThw * 2.4 * fffsGain) + clamp(drift.agencyDelta, -3, 3, 0),
+    (autSup * 2.4 * basGain - compThw * 2.4 * fffsGain + subDamp) + clamp(drift.agencyDelta, -3, 3, 0),
     -3,
     3,
     0,
@@ -217,22 +229,26 @@ export function stepPsycheTurn(profile, event = {}, options = {}) {
     2,
     0,
   );
+  // 长期情感双轨演化：仅对未与角色卡同步（autonomous）的维度做慢速自主更新，并同步到 rapport 视图
+  const nextLongTerm = evolveAutonomousLongTermAffect(profile, cues, event?.longTermDelta || null, locks);
+
   const nextRapport = {
     ...curRapport,
     intimacy: isLocked('rapport') || isLocked('rapport.intimacy')
       ? curRapport.intimacy
-      : round1(clamp(curRapport.intimacy + intimacyDelta, 0, 100, 20)),
+      : nextLongTerm.affection,
     playfulness: isLocked('rapport') || isLocked('rapport.playfulness')
       ? curRapport.playfulness
       : round1(clamp(curRapport.playfulness + playDelta, 0, 100, 40)),
     dependence: isLocked('rapport') || isLocked('rapport.dependence')
       ? curRapport.dependence
-      : round1(clamp(curRapport.dependence + depDelta, 0, 100, 20)),
+      : nextLongTerm.dependence,
   };
 
   const stagedProfile = {
     ...profile,
     rapport: nextRapport,
+    longTermAffect: nextLongTerm,
     layer3_adaptations: { ...adaptations, state: nextState, attachment: nextAttachment, ipc: nextIpc, schemas },
   };
   const capsReport = evaluateCapsRules(stagedProfile, cues, currentTurn);

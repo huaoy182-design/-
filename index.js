@@ -24,6 +24,7 @@ import {
   extractInnerThoughtTag,
   synthesizeDailyLifeSlice,
 } from './core/livelinessEngine.js';
+import { syncLongTermAffectFromSources } from './core/affectSyncEngine.js';
 import {
   applyFiveLayerBootstrap,
   buildFiveLayerBootstrapPrompt,
@@ -36,6 +37,7 @@ import {
   extractLocalCasualMemory,
   extractLocalFiveLayerBootstrap,
   isLikelyNonPersonName,
+  isValidPersonalName,
   safeParseJson,
 } from './core/aiExtractor.js';
 import {
@@ -68,11 +70,12 @@ import {
   inspectWorldInfo as inspectSTWorldInfo,
   loadAllActiveWorldInfoEntries,
   readCharacterLoreText,
+  readHostVariables,
 } from './adapters/stBridge.js';
 import { forceOpenAndResetModal, mountFloatingModal, resetFloatingOrbPosition } from './ui/floatingModal.js';
 import { mountSettingsDrawer } from './ui/settingsDrawer.js';
 
-const UI_VERSION = '1.6.0';
+const UI_VERSION = '1.7.0';
 
 const runtime = {
   initialized: false,
@@ -437,6 +440,26 @@ export async function psycheAtlasIntercept(chat, contextSize, abort, type) {
     const targets = present.slice(0, 2);
     const nowMs = Date.now();
     const todayStr = new Date(nowMs).toISOString().slice(0, 10);
+    const hostVariables = readHostVariables();
+
+    // 生成前先对在场人物执行角色卡/状态栏长期属性实时同步（有则同步，无则保持自主演化）
+    for (const prof of targets) {
+      const syncRes = syncLongTermAffectFromSources(prof, {
+        hostVariables,
+        recentMessages: normalizedMsgs,
+        nowMs,
+      });
+      if (syncRes.syncedCoreKeys.length > 0 || syncRes.syncedExtraKeys.length > 0) {
+        prof.longTermAffect = syncRes.longTermAffect;
+        prof.rapport = {
+          ...prof.rapport,
+          intimacy: syncRes.longTermAffect.affection,
+          dependence: syncRes.longTermAffect.dependence,
+        };
+        await saveCharacterProfile(prof.characterKey, prof, chatKey);
+      }
+    }
+
     const primaryTarget = targets[0];
     if (!primaryTarget.rapport?.lifeSlice?.text || primaryTarget.rapport.lifeSlice.date !== todayStr) {
       primaryTarget.rapport = {
@@ -651,6 +674,7 @@ export async function runPostTurnEvaluation() {
             cues: Array.isArray(item.cues) ? item.cues : [],
             adaptationDrift: isPlainObject(item.adaptationDrift) ? item.adaptationDrift : null,
             rapportDelta: isPlainObject(item.rapportDelta) ? item.rapportDelta : null,
+            longTermDelta: isPlainObject(item.longTermDelta) ? item.longTermDelta : null,
             summary: typeof item.summary === 'string' ? item.summary : '',
             lotsRecords: Array.isArray(item.lotsRecords) ? item.lotsRecords : [],
             innerThought: typeof item.innerThought === 'string' ? item.innerThought.trim() : '',
@@ -681,10 +705,29 @@ export async function runPostTurnEvaluation() {
         ? extractInnerThoughtTag(lastAssistantMsg.content)
         : { found: false, thought: '' };
 
+    const hostVariables = readHostVariables();
     const names = [];
     for (let pIdx = 0; pIdx < present.length; pIdx += 1) {
-      const prof = present[pIdx];
+      let prof = present[pIdx];
+      // 回复落地后优先同步角色卡变量/最新状态栏中的长期属性，确保已同步字段不被重复加减
+      const preSync = syncLongTermAffectFromSources(prof, {
+        hostVariables,
+        recentMessages,
+        nowMs,
+      });
+      if (preSync.syncedCoreKeys.length > 0 || preSync.syncedExtraKeys.length > 0) {
+        prof = {
+          ...prof,
+          longTermAffect: preSync.longTermAffect,
+          rapport: {
+            ...prof.rapport,
+            intimacy: preSync.longTermAffect.affection,
+            dependence: preSync.longTermAffect.dependence,
+          },
+        };
+      }
       if (prof.manualLocks?.characterLocked) {
+        await saveCharacterProfile(prof.characterKey, prof, capturedChatKey);
         names.push(`${prof.characterName}(手动锁定)`);
         continue;
       }
@@ -845,12 +888,42 @@ export async function inspectWorldInfo(options = {}) {
   return inspectSTWorldInfo(options);
 }
 
+/**
+ * 一键清理当前聊天中历史误识别的非人名条目（如职位、亲属泛称、系统术语、器物组合）。
+ */
+export async function purgeNonPersonProfiles() {
+  const chatKey = getCurrentChatKey();
+  return enqueueTask(async () => {
+    const all = await listAllCharacters(chatKey);
+    const removed = [];
+    for (const c of all) {
+      if (!isValidPersonalName(c.characterName)) {
+        await deleteCharacterStorage(c.characterKey, chatKey);
+        removed.push(c.characterName);
+        if (runtime.currentChatKey === chatKey && runtime.activeCharacterKey === c.characterKey) {
+          runtime.activeCharacterKey = null;
+          runtime.activeProfile = null;
+          injectDirectorPrompt('', 1);
+        }
+      }
+    }
+    const msg =
+      removed.length > 0
+        ? `已清理 ${removed.length} 条非人名记录：${removed.join('、')}`
+        : '当前名录全部为有效人物姓名，无需清理';
+    runtime.statusMessage = msg;
+    notifyListeners();
+    return { ok: true, removed, message: msg };
+  });
+}
+
 export const psycheAtlasController = Object.freeze({
   getRuntimeSnapshot,
   subscribe,
   syncCurrentChat,
   ensureCharacterProfile,
   deleteCharacterProfile,
+  purgeNonPersonProfiles,
   bootstrapCharacter,
   runPostTurnEvaluation,
   updateCharacterFromUI,

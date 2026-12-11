@@ -2,6 +2,7 @@ import { clamp, round1, SDT_SPECS, VAILLANT_LEVELS } from './schema.js';
 import { computeTraitBiases } from './temperamentTrait.js';
 import { selectGrossAndVaillant } from './adaptationEngine.js';
 import { evaluateFivePContext, recallNarrativeAnchor, summarizeLotsEvidence } from './narrativeLots.js';
+import { summarizeLongTermSubstrate } from './affectSyncEngine.js';
 
 function compact(value, limit) {
   const text = String(value ?? '').trim().replace(/\s+/g, ' ');
@@ -181,6 +182,7 @@ function compilePrompt(profile, options, details) {
   // 严格按已批准的优先级裁剪：
   // 1. 不可改底色 > 2. 本轮脉冲冲动 > 3. 情绪标签 + 称呼倾向 > 4. 心声/行为(+标签协议) > 5. 时间感 > 6. 条件反应/当前数值 > 7. 反模板约束 > 8. 叙事暗线/生态边界
   const coreAnchor = fit(details.coreSummary && `核心性格底色（不可违背）：${details.coreSummary}。`);
+  const longTermLine = fit(summarizeLongTermSubstrate(profile));
   const impulseLine = fit(livePlan?.impulse?.triggered ? livePlan.impulse.promptLine : '');
   const moodAddrLine = fit(moodAddrText ? `${moodAddrText}。` : '');
   const innerLine = fit(details.effectiveThought && `此时内心想法：${details.effectiveThought}`);
@@ -198,6 +200,7 @@ function compilePrompt(profile, options, details) {
   return [
     header,
     coreAnchor,
+    longTermLine,
     impulseLine,
     moodAddrLine,
     innerLine,

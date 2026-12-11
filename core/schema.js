@@ -14,6 +14,16 @@
 
 export const ATLAS_SCHEMA_VERSION = 1;
 
+/** 长期情感与关系底色核心维度元数据（角色卡有则时刻同步，没有则插件自主慢速演化） */
+export const LONG_TERM_AFFECT_SPECS = Object.freeze({
+  affection: Object.freeze({ key: 'affection', label: '好感度', min: 0, max: 100, defaultVal: 20, color: '#f472b6' }),
+  trust: Object.freeze({ key: 'trust', label: '信任度', min: 0, max: 100, defaultVal: 25, color: '#38bdf8' }),
+  desire: Object.freeze({ key: 'desire', label: '欲望度', min: 0, max: 100, defaultVal: 10, color: '#fb7185' }),
+  submission: Object.freeze({ key: 'submission', label: '被掌控度', min: 0, max: 100, defaultVal: 15, color: '#c084fc' }),
+  dependence: Object.freeze({ key: 'dependence', label: '依赖度', min: 0, max: 100, defaultVal: 20, color: '#fbbf24' }),
+});
+export const LONG_TERM_AFFECT_KEYS = Object.freeze(Object.keys(LONG_TERM_AFFECT_SPECS));
+
 /** 第 1 层：rRST + Rothbart 生物与气质连续维度元数据 */
 export const TEMPERAMENT_SPECS = Object.freeze({
   bas: Object.freeze({ key: 'bas', label: 'BAS 奖赏趋近', min: 0, max: 100, defaultVal: 50, low: '奖赏钝感/低动力', high: '高奖赏驱动/冲动趋近', color: '#fbbf24' }),
@@ -598,6 +608,55 @@ export function normalizeChatKey(raw) {
 }
 
 /** @param {unknown} raw */
+export function normalizeLongTermAffect(raw, fallbackRapport = null) {
+  const src = isPlainObject(raw) ? raw : {};
+  const rap = isPlainObject(fallbackRapport) ? fallbackRapport : {};
+  const rawMeta = isPlainObject(src.syncMeta) ? src.syncMeta : {};
+
+  /** @type {Record<string, any>} */
+  const syncMeta = {};
+  for (const key of LONG_TERM_AFFECT_KEYS) {
+    const m = isPlainObject(rawMeta[key]) ? rawMeta[key] : {};
+    syncMeta[key] = {
+      mode: m.mode === 'synced' ? 'synced' : 'autonomous',
+      sourceKey: typeof m.sourceKey === 'string' ? m.sourceKey.trim().slice(0, 48) : '',
+      sourceChannel: typeof m.sourceChannel === 'string' ? m.sourceChannel.trim().slice(0, 32) : '',
+      lastSyncedAt:
+        typeof m.lastSyncedAt === 'number' && Number.isFinite(m.lastSyncedAt) && m.lastSyncedAt > 0
+          ? Math.floor(m.lastSyncedAt)
+          : null,
+    };
+  }
+
+  const syncedExtras = Array.isArray(src.syncedExtras)
+    ? src.syncedExtras
+        .filter((e) => isPlainObject(e) && typeof e.key === 'string' && e.key.trim())
+        .slice(0, 16)
+        .map((e) => ({
+          key: e.key.trim().slice(0, 36),
+          value: round1(clamp(e.value, -1000, 1000, 0)),
+          min: Number.isFinite(Number(e.min)) ? Number(e.min) : 0,
+          max: Number.isFinite(Number(e.max)) ? Number(e.max) : 100,
+          source: typeof e.source === 'string' ? e.source.trim().slice(0, 32) : 'status_bar',
+          lastSyncedAt:
+            typeof e.lastSyncedAt === 'number' && Number.isFinite(e.lastSyncedAt) && e.lastSyncedAt > 0
+              ? Math.floor(e.lastSyncedAt)
+              : null,
+        }))
+    : [];
+
+  return {
+    affection: round1(clamp(src.affection ?? rap.intimacy, 0, 100, LONG_TERM_AFFECT_SPECS.affection.defaultVal)),
+    trust: round1(clamp(src.trust, 0, 100, LONG_TERM_AFFECT_SPECS.trust.defaultVal)),
+    desire: round1(clamp(src.desire, 0, 100, LONG_TERM_AFFECT_SPECS.desire.defaultVal)),
+    submission: round1(clamp(src.submission, 0, 100, LONG_TERM_AFFECT_SPECS.submission.defaultVal)),
+    dependence: round1(clamp(src.dependence ?? rap.dependence, 0, 100, LONG_TERM_AFFECT_SPECS.dependence.defaultVal)),
+    syncMeta,
+    syncedExtras,
+  };
+}
+
+/** @param {unknown} raw */
 export function normalizeRapport(raw) {
   const src = isPlainObject(raw) ? raw : {};
   const addressLadder = Array.isArray(src.addressLadder)
@@ -756,6 +815,9 @@ export function normalizeCharacterProfile(raw, options = {}) {
     ? src.history.filter((h) => isPlainObject(h)).slice(-30).map((h) => normalizeHistoryEntry(h, now))
     : [];
 
+  const rapport = normalizeRapport(src.rapport);
+  const longTermAffect = normalizeLongTermAffect(src.longTermAffect, rapport);
+
   return {
     schemaVersion: ATLAS_SCHEMA_VERSION,
     chatKey,
@@ -767,7 +829,8 @@ export function normalizeCharacterProfile(raw, options = {}) {
     layer3_adaptations: normalizeAdaptations(src.layer3_adaptations),
     layer4_narrative: normalizeNarrative(src.layer4_narrative),
     layer5_ecology5p: normalizeEcology5P(src.layer5_ecology5p),
-    rapport: normalizeRapport(src.rapport),
+    rapport,
+    longTermAffect,
     immutableCore: normalizeImmutableCore(src.immutableCore),
     liveProjection: normalizeLiveProjection(src.liveProjection),
     lots: normalizeLots(src.lots, now),
