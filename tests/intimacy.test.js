@@ -8,11 +8,11 @@ import {
 } from '../core/intimacyPrimitives.js';
 import { buildLivelinessTurnPlan } from '../core/livelinessEngine.js';
 import { applyLocalizedPrimitives } from '../core/aiExtractor.js';
-import { clearMemoryBackend, getCharacterProfile } from '../adapters/storageIdb.js';
+import { clearMemoryBackend, getCharacterProfile, getChatLiveliness } from '../adapters/storageIdb.js';
 import { getCurrentChatKey } from '../adapters/stBridge.js';
 import {
   bootstrapCharacter,
-  compileCharacterPrimitives,
+  compileChatWorldPrimitives,
   ensureCharacterProfile,
   initPsycheAtlas,
   psycheAtlasIntercept,
@@ -57,8 +57,8 @@ describe('PsycheAtlas v1.8 跨世界观亲密行为互动（四层约束 + 本�
     else globalThis.fetch = origFetch;
   });
 
-  it('1. 通用亲密原语库 100% 去道具化：绝不含现代硬编码物品（薯片/手机/微信/平板/电脑）', () => {
-    expect(UNIVERSAL_INTIMACY_PRIMITIVES.length).toBeGreaterThanOrEqual(25);
+  it('1. 通用亲密原语库扩充至 72 条且 100% 去道具化：绝不含现代硬编码物品', () => {
+    expect(UNIVERSAL_INTIMACY_PRIMITIVES.length).toBe(72);
     const forbiddenModern = /薯片|手机|微信|平板|电脑|外卖|地铁|短视频|朋友圈/;
     for (const p of UNIVERSAL_INTIMACY_PRIMITIVES) {
       expect(p.impulse, `原语 ${p.id} 不得含现代道具`).not.toMatch(forbiddenModern);
@@ -138,10 +138,10 @@ describe('PsycheAtlas v1.8 跨世界观亲密行为互动（四层约束 + 本�
     expect(hatch).toContain('嘴硬心软、护短重诺');
   });
 
-  it('4. 端到端：首次世界书建档自动顺手编译仙侠专属变体 + 手动编译 + 优先命中本地化变体注入', async () => {
+  it('4. 端到端：聊天级世界观分批一次编译（全角色共享 + 单批失败保留已成功批次 + 无 json_object 阻塞）', async () => {
     const injected = [];
-    const mockChat = [{ is_user: true, name: 'User', mes: '我们在洞府里品茶论道。' }];
-    let compileApiCalls = 0;
+    const mockChat = [{ is_user: true, name: 'User', mes: '我们在洞府里和苏灿灿品茶论道。' }];
+    let compileBatchCalls = 0;
 
     globalThis.SillyTavern = {
       getContext: () => ({
@@ -174,23 +174,24 @@ describe('PsycheAtlas v1.8 跨世界观亲密行为互动（四层约束 + 本�
     globalThis.fetch = async (_url, init) => {
       const body = JSON.parse(init.body);
       const sys = body.messages?.[0]?.content || '';
-      if (sys.includes('本地化编译')) {
-        compileApiCalls += 1;
+      if (sys.includes('本土化表达')) {
+        // 确认不再强带 response_format: json_object 导致中转卡死
+        expect(body.response_format).toBeUndefined();
+        compileBatchCalls += 1;
+        // 模拟第 3 批偶发超时/500，验证前 2 批成果依然完整保留！
+        if (compileBatchCalls === 3) {
+          return makeMockResp(500, { error: 'simulated transient error' });
+        }
+        const reqItems = JSON.parse(body.messages[1].content).items || [];
         return makeMockResp(200, {
           choices: [
             {
               message: {
                 content: JSON.stringify({
-                  variants: [
-                    {
-                      sourceId: 'prim_obj_01',
-                      localizedImpulse: '趁他专心看丹方，顺手拈走碟里最后一块灵果晃了晃，带点促狭笑意逗他来拿。',
-                    },
-                    {
-                      sourceId: 'prim_high_01',
-                      localizedImpulse: '雷劫余波袭来时冷声呵斥他大意，却先一步祭出玉葫芦替他挡下锋芒。',
-                    },
-                  ],
+                  variants: reqItems.slice(0, 2).map((it) => ({
+                    sourceId: it.id,
+                    localizedImpulse: `【仙侠本土化】趁他查看丹方，顺手拈走灵果晃了晃（${it.id}）。`,
+                  })),
                 }),
               },
             },
@@ -220,40 +221,39 @@ describe('PsycheAtlas v1.8 跨世界观亲密行为互动（四层约束 + 本�
     await initPsycheAtlas();
     const chatKey = getCurrentChatKey();
 
-    // 首次建档自动顺手触发一次本地化编译
     await ensureCharacterProfile('苏灿灿', '苏灿灿', { readWorldInfo: false });
-    await bootstrapCharacter('苏灿灿', true);
-    await waitForAtlasQueue();
+    await ensureCharacterProfile('陆梦', '陆梦', { readWorldInfo: false });
 
-    expect(compileApiCalls).toBe(1);
-    const su = await getCharacterProfile('苏灿灿', { chatKey });
-    expect(su.localizedPrimitives.length).toBe(2);
-    expect(su.localizedPrimitivesMeta.worldTag).toBe('xianxia');
-    expect(su.localizedPrimitives[0].localizedImpulse).toContain('灵果');
+    // 设置页一键为当前聊天编译一次（3 个轻量小批次）
+    const res = await compileChatWorldPrimitives();
+    expect(res.ok).toBe(true);
+    expect(res.worldTag).toBe('xianxia');
+    expect(res.count).toBe(4); // 第1、2批各2条成功，第3批失败自动保留成功条目
+    expect(compileBatchCalls).toBe(3);
 
-    // 手动编译接口同样可用
-    const manualRes = await compileCharacterPrimitives('苏灿灿');
-    expect(manualRes.ok).toBe(true);
-    expect(manualRes.count).toBe(2);
-    expect(compileApiCalls).toBe(2);
+    // 验证全聊天所有角色（苏灿灿 + 陆梦）均可直接共享这份已编译的世界观互动库
+    const cl = await getChatLiveliness(chatKey);
+    expect(cl.worldPrimitives.length).toBe(4);
 
-    // 运行时选卡优先使用已编译的专属变体
-    su.longTermAffect.affection = 60;
-    const picked = selectIntimacyPrimitive(
-      su,
+    const lu = await getCharacterProfile('陆梦', { chatKey });
+    lu.longTermAffect.affection = 60;
+    const pickedForLu = selectIntimacyPrimitive(
+      lu,
       { tag: 'playful', label: '想逗弄' },
       { worldTag: 'xianxia', presence: 'face_to_face', tensionLevel: 1 },
-      { rng: makeSeededRng([0.1]) },
+      { rng: makeSeededRng([0.1]), chatWorldPrimitives: cl.worldPrimitives },
     );
-    expect(picked.isLocalized).toBe(true);
-    expect(picked.impulse).toContain('灵果');
+    expect(pickedForLu.isLocalized).toBe(true);
+    expect(pickedForLu.impulse).toContain('灵果');
 
     // 验证 applyLocalizedPrimitives 过滤非法 sourceId
-    const badApplied = applyLocalizedPrimitives(su, { variants: [{ sourceId: 'unknown', localizedImpulse: 'xxx' }] });
+    const badApplied = applyLocalizedPrimitives(lu, { variants: [{ sourceId: 'unknown', localizedImpulse: 'xxx' }] });
     expect(badApplied.count).toBe(0);
 
     // 验证 intercept 正常注入不报错
     await psycheAtlasIntercept(mockChat, 4096, () => {}, 'normal');
     expect(injected[injected.length - 1]).toContain('苏灿灿');
+    await bootstrapCharacter('苏灿灿', true);
+    await waitForAtlasQueue();
   });
 });

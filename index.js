@@ -32,7 +32,9 @@ import {
   buildFiveLayerBootstrapPrompt,
   buildLocalizePrimitivesPrompt,
   buildNewCharacterDiscoveryPrompt,
+  buildPrimitiveCompileBatches,
   buildTurnEvaluationPrompt,
+  buildWorldBatchLocalizePrompt,
   cleanExtractedCharacterName,
   detectPresentCharacters,
   discoverLocalNewCharacters,
@@ -41,6 +43,7 @@ import {
   extractLocalFiveLayerBootstrap,
   isLikelyNonPersonName,
   isValidPersonalName,
+  mergeWorldLocalizedPrimitives,
   safeParseJson,
 } from './core/aiExtractor.js';
 import {
@@ -78,7 +81,7 @@ import {
 import { forceOpenAndResetModal, mountFloatingModal, resetFloatingOrbPosition } from './ui/floatingModal.js';
 import { mountSettingsDrawer } from './ui/settingsDrawer.js';
 
-const UI_VERSION = '1.8.0';
+const UI_VERSION = '1.9.0';
 
 const runtime = {
   initialized: false,
@@ -288,14 +291,15 @@ export async function bootstrapCharacter(characterKeyOverride = null, force = fa
     runtime.statusMessage = `已为「${saved.characterName}」完成五层建档（${bookInfo} · ${source === 'ai' ? 'AI解析' : '本地提取'}）`;
     notifyListeners();
 
-    // 首次世界书建档时，若已配置主力 API 且尚未编译专属互动库，自动顺手执行一次世界观本地化编译
-    if (
-      !wasBootstrapped &&
-      settings.api.baseUrl &&
-      settings.api.model &&
-      (!Array.isArray(saved.localizedPrimitives) || saved.localizedPrimitives.length === 0)
-    ) {
-      compileCharacterPrimitives(targetKey, { chatKey, loreTextOverride: combinedText }).catch(() => {});
+    // 首次建档时，若当前聊天尚未编译过世界观互动库且已配置主力 API，在后台顺手编译一次（整张角色卡/聊天仅编译一次，所有人物共享）
+    if (!wasBootstrapped && settings.api.baseUrl && settings.api.model) {
+      getChatLiveliness(chatKey)
+        .then((cl) => {
+          if (!Array.isArray(cl.worldPrimitives) || cl.worldPrimitives.length === 0) {
+            compileChatWorldPrimitives({ chatKey, loreTextOverride: combinedText }).catch(() => {});
+          }
+        })
+        .catch(() => {});
     }
 
     return { ok: true, source, message: runtime.statusMessage, profile: saved };
@@ -303,84 +307,120 @@ export async function bootstrapCharacter(characterKeyOverride = null, force = fa
 }
 
 /**
- * 一次性「世界观本地化编译」：将通用去道具化亲密原语编译为贴合该角色与当前世界观的专属变体并缓存至 IndexedDB。
- * @param {string | null} [characterKeyOverride]
- * @param {{ chatKey?: string, loreTextOverride?: string }} [options={}]
+ * 聊天/世界观级一次性本地化编译（每个聊天只需编译一次，所有角色共享）：
+ * - 拆分为 3 个 12 条的轻量小批次（共 36 条），单批 45s 超时 + 纯文本 JSON（绕开中转 json_object 卡死）；
+ * - 网络请求在 serialQueue 之外执行，绝不阻塞正常对话；
+ * - 即使后面某批超时，前面已成功的批次依然完整落盘保存。
+ *
+ * @param {{ chatKey?: string, loreTextOverride?: string, onProgress?: (done: number, total: number, count: number) => void }} [options={}]
  */
-export async function compileCharacterPrimitives(characterKeyOverride = null, options = {}) {
+export async function compileChatWorldPrimitives(options = {}) {
   const chatKey = options?.chatKey || getCurrentChatKey();
   const capturedRecentText = getRecentMessages(4).map((m) => m.content).join('\n');
-  const targetKey = normalizeCharacterKey(characterKeyOverride || runtime.activeCharacterKey || '');
-  if (!targetKey || targetKey === 'default_character') {
-    return { ok: false, count: 0, message: '未选中有效人物，无法编译专属互动库', profile: null };
+  const settings = await ensureSettings();
+
+  if (!settings.api.baseUrl || !settings.api.model) {
+    return {
+      ok: false,
+      count: 0,
+      worldTag: 'universal',
+      message: '未配置主力 API，运行时将直接使用内置 72 条通用去道具化原语库',
+    };
   }
 
-  return enqueueTask(async () => {
-    const settings = await ensureSettings();
-    if (!settings.api.baseUrl || !settings.api.model) {
-      return {
-        ok: false,
-        count: 0,
-        message: '未配置主力 API，运行时将继续使用通用去道具化原语库（零延迟）',
-        profile: null,
-      };
+  let loreText = typeof options?.loreTextOverride === 'string' ? options.loreTextOverride : '';
+  if (!loreText) {
+    try {
+      const entries = await loadAllActiveWorldInfoEntries();
+      loreText = entries
+        .slice(0, 8)
+        .map((e) => `${e.comment || ''}: ${e.content || ''}`)
+        .join('\n')
+        .slice(0, 1500);
+    } catch {
+      loreText = '';
     }
+  }
 
-    const profile = await getCharacterProfile(targetKey, { chatKey });
-    let loreText = typeof options?.loreTextOverride === 'string' ? options.loreTextOverride : '';
-    if (!loreText) {
-      const lore = await readCharacterLoreText({
-        characterKey: targetKey,
-        characterName: profile.characterName,
-      });
-      loreText = lore?.rawText || '';
+  const curChatLive = await getChatLiveliness(chatKey);
+  const sceneCtx = detectSceneContext({
+    worldText: loreText,
+    recentText: capturedRecentText,
+    worldTagOverride: settings.liveliness?.worldTagOverride || 'auto',
+    fallbackWorldTag: curChatLive.worldPrimitivesMeta?.worldTag || '',
+  });
+
+  const batches = buildPrimitiveCompileBatches(12, 3);
+  let accumulated = [];
+  let lastError = '';
+
+  for (let i = 0; i < batches.length; i += 1) {
+    if (typeof options?.onProgress === 'function') {
+      try {
+        options.onProgress(i, batches.length, accumulated.length);
+      } catch {
+        // ignore
+      }
     }
-
-    const ecoHint = [
-      profile.layer5_ecology5p?.ecology?.microsystem,
-      profile.layer5_ecology5p?.ecology?.macrosystem,
-      profile.immutableCore?.summary,
-      loreText,
-    ]
-      .filter(Boolean)
-      .join('\n');
-
-    const sceneCtx = detectSceneContext({
-      worldText: ecoHint,
-      recentText: capturedRecentText,
-      worldTagOverride: settings.liveliness?.worldTagOverride || 'auto',
-      fallbackWorldTag: profile.localizedPrimitivesMeta?.worldTag || '',
+    const msgs = buildWorldBatchLocalizePrompt(loreText, sceneCtx.worldTag, batches[i]);
+    const llmRes = await callAtlasLLM(settings, msgs, {
+      timeoutMs: 45000,
+      maxTokens: 1600,
+      useJsonMode: false,
     });
-
-    const msgs = buildLocalizePrimitivesPrompt(profile, loreText, sceneCtx.worldTag);
-    const llmRes = await callAtlasLLM(settings, msgs, { timeoutMs: 28000, maxTokens: 1800 });
     if (!llmRes.ok) {
-      runtime.lastError = llmRes.error;
-      notifyListeners();
-      return { ok: false, count: 0, message: `专属互动库编译失败：${llmRes.error}`, profile };
+      lastError = llmRes.error || '接口请求失败';
+      continue;
     }
-
     const parsed = safeParseJson(llmRes.content);
     if (!parsed.ok || !isPlainObject(parsed.data)) {
-      return { ok: false, count: 0, message: '模型返回的 JSON 格式无法解析，已保留通用原语库', profile };
+      lastError = '模型返回格式非有效 JSON';
+      continue;
     }
-
-    const applied = applyLocalizedPrimitives(profile, parsed.data, {
-      worldTag: sceneCtx.worldTag,
-      nowMs: Date.now(),
-    });
-    if (applied.count === 0) {
-      return { ok: false, count: 0, message: '未提取到有效本地化变体，已保留通用原语库', profile };
+    const merged = mergeWorldLocalizedPrimitives(accumulated, parsed.data, { worldTag: sceneCtx.worldTag });
+    accumulated = merged.list;
+    if (typeof options?.onProgress === 'function') {
+      try {
+        options.onProgress(i + 1, batches.length, accumulated.length);
+      } catch {
+        // ignore
+      }
     }
+  }
 
-    const saved = await saveCharacterProfile(targetKey, applied.profile, chatKey);
-    syncLiveInjectionIfActive(saved);
-    const wLabel = WORLD_TAG_LABELS[sceneCtx.worldTag] || sceneCtx.worldTag;
-    runtime.statusMessage = `已为「${saved.characterName}」编译 ${applied.count} 条${wLabel}专属亲密互动变体`;
-    runtime.lastError = null;
+  if (accumulated.length === 0) {
+    const msg = `世界观编译未成功（${lastError || '接口无响应'}），已自动回退 72 条内置通用原语库`;
+    runtime.lastError = lastError || msg;
     notifyListeners();
-    return { ok: true, count: applied.count, worldTag: sceneCtx.worldTag, message: runtime.statusMessage, profile: saved };
+    return { ok: false, count: 0, worldTag: sceneCtx.worldTag, message: msg };
+  }
+
+  const nowMs = Date.now();
+  await enqueueTask(async () => {
+    const latestLive = await getChatLiveliness(chatKey);
+    await saveChatLiveliness(chatKey, {
+      ...latestLive,
+      worldPrimitives: accumulated,
+      worldPrimitivesMeta: {
+        worldTag: sceneCtx.worldTag,
+        compiledAt: nowMs,
+        count: accumulated.length,
+      },
+    });
   });
+
+  const wLabel = WORLD_TAG_LABELS[sceneCtx.worldTag] || sceneCtx.worldTag;
+  const partialNote = lastError ? '（部分批次超时已保留成功条目）' : '';
+  const msg = `已为当前聊天编译 ${accumulated.length} 条${wLabel}专属互动变体，全角色共享${partialNote}`;
+  runtime.statusMessage = msg;
+  runtime.lastError = null;
+  notifyListeners();
+  return { ok: true, count: accumulated.length, worldTag: sceneCtx.worldTag, message: msg };
+}
+
+/** 兼容旧调用别名：统一走聊天级世界观一次编译 */
+export async function compileCharacterPrimitives(_characterKeyOverride = null, options = {}) {
+  return compileChatWorldPrimitives(options);
 }
 
 /**
@@ -1032,6 +1072,7 @@ export const psycheAtlasController = Object.freeze({
   deleteCharacterProfile,
   purgeNonPersonProfiles,
   bootstrapCharacter,
+  compileChatWorldPrimitives,
   compileCharacterPrimitives,
   runPostTurnEvaluation,
   updateCharacterFromUI,

@@ -344,7 +344,11 @@ export function rollStochasticImpulse(profile, chatLiveliness, settings, options
       .map((l) => l.primitiveId || '')
       .filter(Boolean)
       .slice(-4);
-    const pickedPrim = selectIntimacyPrimitive(profile, moodInfo, sceneContext, { rng, recentIds: recentPrimIds });
+    const pickedPrim = selectIntimacyPrimitive(profile, moodInfo, sceneContext, {
+      rng,
+      recentIds: recentPrimIds,
+      chatWorldPrimitives: chatLiveliness?.worldPrimitives,
+    });
     if (pickedPrim) {
       const affectBoost = (lt.affection + lt.desire + lt.dependence) / 150;
       const baseW = sceneContext.tensionLevel >= 4 ? 2.4 : 1.35 + affectBoost;
@@ -486,7 +490,7 @@ export function buildLivelinessTurnPlan(profile, chatLiveliness, settings, optio
     recentText: options.recentText || '',
     stateTension: profile?.layer3_adaptations?.state?.tension,
     worldTagOverride: liveCfg.worldTagOverride || 'auto',
-    fallbackWorldTag: profile?.localizedPrimitivesMeta?.worldTag || '',
+    fallbackWorldTag: chatLive?.worldPrimitivesMeta?.worldTag || profile?.localizedPrimitivesMeta?.worldTag || '',
   });
   const addressChoice = selectAddressTerm(profile, moodInfo);
   const timeHint = buildTimeFeelHint(liveCfg.timeSource === 'real' ? 'real' : 'off', nowMs);

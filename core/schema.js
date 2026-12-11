@@ -760,6 +760,9 @@ export function normalizeChatLiveliness(raw, chatKey = 'default_chat') {
         }))
     : [];
 
+  const rawWpMeta = isPlainObject(src.worldPrimitivesMeta) ? src.worldPrimitivesMeta : {};
+  const worldPrimitives = normalizeLocalizedPrimitives(src.worldPrimitives);
+
   return {
     chatKey: normalizeChatKey(chatKey || src.chatKey),
     turnIndex: Math.max(0, Math.floor(clamp(src.turnIndex, 0, 1000000, 0))),
@@ -770,6 +773,15 @@ export function normalizeChatLiveliness(raw, chatKey = 'default_chat') {
     },
     casualMemories,
     nextRecallTurn: Math.max(1, Math.floor(clamp(src.nextRecallTurn, 1, 1000000, 12))),
+    worldPrimitives,
+    worldPrimitivesMeta: {
+      worldTag: typeof rawWpMeta.worldTag === 'string' ? rawWpMeta.worldTag.trim().slice(0, 24) : '',
+      compiledAt:
+        typeof rawWpMeta.compiledAt === 'number' && Number.isFinite(rawWpMeta.compiledAt) && rawWpMeta.compiledAt > 0
+          ? Math.floor(rawWpMeta.compiledAt)
+          : null,
+      count: worldPrimitives.length,
+    },
   };
 }
 

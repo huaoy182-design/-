@@ -30,7 +30,7 @@ function buildHeaders(apiCfg) {
 export async function fetchWithTimeout(url, options, timeoutMs, fetchImpl) {
   const fn = resolveFetch(fetchImpl);
   if (!fn) throw new Error('当前环境缺少原生 fetch 接口');
-  const ms = Math.round(clamp(timeoutMs, 1000, 120000, 20000));
+  const ms = Math.round(clamp(timeoutMs, 1000, 180000, 20000));
   const ctrl = typeof AbortController !== 'undefined' ? new AbortController() : null;
   const timer = ctrl ? setTimeout(() => ctrl.abort(), ms) : null;
   try {
@@ -134,10 +134,12 @@ export async function callAtlasLLM(rawSettings, messages, options = {}) {
     return fetchWithTimeout(url, { method: 'POST', headers, body: JSON.stringify(body) }, timeoutMs, options.fetchImpl);
   };
 
+  const initialJsonMode = options.useJsonMode !== false;
+
   try {
-    let resp = await sendOnce(true);
+    let resp = await sendOnce(initialJsonMode);
     let bodyText = await resp.text();
-    if (!resp.ok && (resp.status === 400 || resp.status === 422) && /response_format|json_object/i.test(bodyText)) {
+    if (initialJsonMode && !resp.ok && (resp.status === 400 || resp.status === 422) && /response_format|json_object/i.test(bodyText)) {
       resp = await sendOnce(false);
       bodyText = await resp.text();
     }

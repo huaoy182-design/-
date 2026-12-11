@@ -556,7 +556,107 @@ export function discoverLocalNewCharacters(recentMessages, knownProfiles, worldI
 }
 
 /**
- * 第 4 层「世界观本地化编译」Prompt：
+ * 将 72 条通用原语按类别均匀切分为若干小批（默认每批 12 条，共 3 批 = 36 条），
+ * 避免单次超大请求超时或被中转拦截。
+ * @param {number} [batchSize=12]
+ * @param {number} [maxBatches=3]
+ */
+export function buildPrimitiveCompileBatches(batchSize = 12, maxBatches = 3) {
+  const byCat = {};
+  for (const p of UNIVERSAL_INTIMACY_PRIMITIVES) {
+    if (!byCat[p.category]) byCat[p.category] = [];
+    byCat[p.category].push(p);
+  }
+  const cats = Object.keys(byCat);
+  const interleaved = [];
+  const maxLen = Math.max(...cats.map((c) => byCat[c].length));
+  for (let i = 0; i < maxLen; i += 1) {
+    for (const c of cats) {
+      if (byCat[c][i]) interleaved.push(byCat[c][i]);
+    }
+  }
+  const batches = [];
+  for (let b = 0; b < maxBatches; b += 1) {
+    const slice = interleaved.slice(b * batchSize, (b + 1) * batchSize);
+    if (slice.length > 0) batches.push(slice);
+  }
+  return batches;
+}
+
+/**
+ * 聊天级「世界观一次编译」小批次 Prompt（每个角色卡/聊天只需编译一次，全聊天所有人物共享）。
+ * 使用中性、简短结构，彻底避免触发中转超时或敏感词过滤。
+ *
+ * @param {string} worldLoreText
+ * @param {string} worldTag
+ * @param {Array<{ id: string, category: string, impulse: string }>} batchPrimitives
+ */
+export function buildWorldBatchLocalizePrompt(worldLoreText, worldTag = 'universal', batchPrimitives = []) {
+  const worldLabel = WORLD_TAG_LABELS[worldTag] || '通用世界观';
+  const items = batchPrimitives.map((p) => ({ id: p.id, text: p.impulse }));
+  return [
+    {
+      role: 'system',
+      content: [
+        `请将以下 ${items.length} 条通用角色日常互动描写，改写为贴合「${worldLabel}」题材与给定背景的本土化表达。`,
+        '要求：1.只替换其中的物件、环境与措辞，保留原本的人际互动心理机制；2.严禁出现违背时代背景的现代物品（如手机、薯片、微信、电脑）；3.每条 20~55 字；4.仅输出严格 JSON 对象，不要输出任何解释：{"variants":[{"sourceId":"原id","localizedImpulse":"改写后的句子"}]}。',
+      ].join('\n'),
+    },
+    {
+      role: 'user',
+      content: JSON.stringify({
+        world: worldLabel,
+        background: String(worldLoreText || '').slice(0, 1200),
+        items,
+      }),
+    },
+  ];
+}
+
+/**
+ * 将单批世界观编译结果合并到聊天级 `worldPrimitives[]`（按 sourceId 去重，继承源原语硬约束元数据）。
+ */
+export function mergeWorldLocalizedPrimitives(existingList, parsedJson, options = {}) {
+  const variants = isPlainObject(parsedJson) && Array.isArray(parsedJson.variants) ? parsedJson.variants : [];
+  const sourceMap = new Map(UNIVERSAL_INTIMACY_PRIMITIVES.map((p) => [p.id, p]));
+  const worldTag = typeof options.worldTag === 'string' && options.worldTag.trim() ? options.worldTag.trim() : 'universal';
+
+  /** @type {Map<string, any>} */
+  const merged = new Map();
+  for (const prev of Array.isArray(existingList) ? existingList : []) {
+    if (prev && prev.sourceId) merged.set(prev.sourceId, prev);
+  }
+
+  let added = 0;
+  for (let i = 0; i < variants.length; i += 1) {
+    const v = variants[i];
+    if (!isPlainObject(v) || typeof v.localizedImpulse !== 'string' || !v.localizedImpulse.trim()) continue;
+    const sid = String(v.sourceId || v.id || '').trim();
+    const src = sourceMap.get(sid);
+    if (!src) continue;
+    merged.set(src.id, {
+      id: `wprim_${src.id}`,
+      sourceId: src.id,
+      category: src.category,
+      worldTags: [worldTag],
+      requiredPresence: src.requiredPresence,
+      minTension: src.minTension,
+      maxTension: src.maxTension,
+      minAffect: src.minAffect,
+      allowedMoods: src.allowedMoods,
+      localizedImpulse: v.localizedImpulse.trim().slice(0, 220),
+    });
+    added += 1;
+  }
+
+  return {
+    list: normalizeLocalizedPrimitives(Array.from(merged.values())),
+    added,
+  };
+}
+
+/**
+ * 第 4 层「世界观本地化编译」Prompt（兼容保留）。
  * 一次性把精选跨题材通用亲密原语，结合该角色的世界书设定、性格底色与当前世界观标签，
  * 编译成专属的本地化互动变体（运行时零额外延迟、零额外 API 费用）。
  *

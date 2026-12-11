@@ -1349,37 +1349,6 @@ export function mountFloatingModal(controller) {
   rapHead.appendChild(moodTagBadge);
   const impulseTraceLine = el('div', 'pa-muted', '本轮脉冲：尚未触发');
   const sceneCtxLine = el('div', 'pa-muted', '场景识别：等待首轮对话检测');
-  const compileRow = el('div', 'pa-row-between');
-  const compileCountBadge = el('span', 'pa-badge', '通用原语（未编译专属库）');
-  const btnCompilePrims = /** @type {HTMLButtonElement} */ (
-    el('button', 'pa-btn pa-btn-primary', '🎨 编译专属互动库')
-  );
-  btnCompilePrims.type = 'button';
-  btnCompilePrims.style.minHeight = '30px';
-  btnCompilePrims.style.fontSize = '11px';
-  bindMobileSafeTap(btnCompilePrims, async () => {
-    const targetKey = selectedCharKey;
-    if (!targetKey) return;
-    btnCompilePrims.disabled = true;
-    const orig = btnCompilePrims.textContent;
-    btnCompilePrims.textContent = '⏳ 正在按世界观编译…';
-    try {
-      const res = await controller.compileCharacterPrimitives(targetKey);
-      if (res?.profile && selectedCharKey === targetKey) {
-        draftProfile = normalizeCharacterProfile(res.profile);
-        renderDetail();
-      }
-      showToast(res?.message || '编译完成', res?.ok ? 'ok' : 'err');
-      await refreshPhone();
-    } catch (err) {
-      showToast(`编译失败：${err instanceof Error ? err.message : String(err)}`, 'err');
-    } finally {
-      btnCompilePrims.textContent = orig;
-      btnCompilePrims.disabled = false;
-    }
-  });
-  compileRow.appendChild(compileCountBadge);
-  compileRow.appendChild(btnCompilePrims);
 
   const slRapIntimacy = createPrecisionSlider({
     label: '亲密度（对用户）',
@@ -1464,7 +1433,6 @@ export function mountFloatingModal(controller) {
   rapCard.appendChild(rapHead);
   rapCard.appendChild(sceneCtxLine);
   rapCard.appendChild(impulseTraceLine);
-  rapCard.appendChild(compileRow);
   rapCard.appendChild(slRapIntimacy.el);
   rapCard.appendChild(slRapPlay.el);
   rapCard.appendChild(slRapDep.el);
@@ -1592,9 +1560,44 @@ export function mountFloatingModal(controller) {
     'pa-muted',
     '推荐主模型采样（请在酒馆预设中自行调节，插件不覆盖）：Temperature 0.85–1.05；若后端支持（如 DeepSeek/本地模型/OpenRouter 部分模型）可开 Min-P 0.05–0.1（注意：Claude 与 OpenAI 官方接口不支持 Min-P）。',
   );
+  const btnCompileWorldInSettings = /** @type {HTMLButtonElement} */ (
+    el('button', 'pa-btn pa-btn-primary pa-btn-full', '🌍 编译当前世界观互动库（本聊天只需一次）')
+  );
+  btnCompileWorldInSettings.type = 'button';
+  const worldCompileBanner = el('div', 'pa-status-banner', '当前聊天：内置 72 条跨题材无道具原语（可点上方一键按世界观本土化，全角色共享）');
+  bindMobileSafeTap(btnCompileWorldInSettings, async () => {
+    btnCompileWorldInSettings.disabled = true;
+    const orig = btnCompileWorldInSettings.textContent;
+    btnCompileWorldInSettings.textContent = '⏳ 正在分批编译 (1/3)…';
+    worldCompileBanner.className = 'pa-status-banner';
+    worldCompileBanner.textContent = '正在按世界观分批本土化 36 条代表互动原语（不阻塞聊天，请稍候）…';
+    try {
+      await saveSettingsFromPhone();
+      const res = await controller.compileChatWorldPrimitives({
+        onProgress: (done, total, count) => {
+          btnCompileWorldInSettings.textContent = `⏳ 编译中 ${Math.min(done + 1, total)}/${total} (已得 ${count} 条)…`;
+        },
+      });
+      worldCompileBanner.className = `pa-status-banner ${res.ok ? 'pa-status-ok' : 'pa-status-err'}`;
+      worldCompileBanner.textContent = res.message;
+      showToast(res.message, res.ok ? 'ok' : 'err');
+      await refreshPhone();
+    } catch (err) {
+      const msg = `编译失败：${err instanceof Error ? err.message : String(err)}`;
+      worldCompileBanner.className = 'pa-status-banner pa-status-err';
+      worldCompileBanner.textContent = msg;
+      showToast(msg, 'err');
+    } finally {
+      btnCompileWorldInSettings.textContent = orig;
+      btnCompileWorldInSettings.disabled = false;
+    }
+  });
+
   liveSetCard.appendChild(swLiveEnabled.lbl);
   liveSetCard.appendChild(swIntimacyEnabled.lbl);
   liveSetCard.appendChild(selWorldTag);
+  liveSetCard.appendChild(btnCompileWorldInSettings);
+  liveSetCard.appendChild(worldCompileBanner);
   liveSetCard.appendChild(selExprMode);
   liveSetCard.appendChild(selTimeSource);
   liveSetCard.appendChild(selThoughtMode);
@@ -1922,12 +1925,6 @@ export function mountFloatingModal(controller) {
     } else {
       sceneCtxLine.textContent = '当前场景门控：等待对话自动检测（世界观 / 在场 / 紧张度）';
     }
-    const lpCount = Array.isArray(p.localizedPrimitives) ? p.localizedPrimitives.length : 0;
-    compileCountBadge.className = `pa-badge ${lpCount > 0 ? 'pa-badge-ok' : ''}`;
-    compileCountBadge.textContent =
-      lpCount > 0
-        ? `已编译 ${lpCount} 条专属变体 (${p.localizedPrimitivesMeta?.worldTag || 'universal'})`
-        : '通用原语（未编译专属库）';
     impulseTraceLine.textContent =
       trace && trace.impulseTriggered
         ? `最近脉冲（第 ${trace.turnIndex} 轮 · ${trace.characterName}）：[${trace.impulseLabel}]`
@@ -2145,6 +2142,13 @@ export function mountFloatingModal(controller) {
     swIntimacyEnabled.chk.checked = settings.liveliness?.intimacyInteractionEnabled !== false;
     selWorldTag.value = settings.liveliness?.worldTagOverride || 'auto';
     selExprMode.value = settings.liveliness?.expressionMode === 'im' ? 'im' : 'narrative';
+    controller.getChatLiveliness().then((cl) => {
+      const cnt = Array.isArray(cl?.worldPrimitives) ? cl.worldPrimitives.length : 0;
+      if (cnt > 0 && !btnCompileWorldInSettings.disabled) {
+        worldCompileBanner.className = 'pa-status-banner pa-status-ok';
+        worldCompileBanner.textContent = `当前聊天已编译 ${cnt} 条世界观专属变体（${cl.worldPrimitivesMeta?.worldTag || 'universal'}），全角色共享 + 72 条通用原语兜底`;
+      }
+    }).catch(() => {});
     selTimeSource.value = settings.liveliness?.timeSource === 'real' ? 'real' : 'off';
     selThoughtMode.value = settings.liveliness?.innerThoughtMode === 'model_tag' ? 'model_tag' : 'external';
     if (document.activeElement !== fImpulseRate.inp) fImpulseRate.inp.value = String(settings.liveliness?.impulseBaseRate ?? 0.15);
