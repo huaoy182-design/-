@@ -51,7 +51,7 @@ export function mountSettingsDrawer(controller) {
 
   const drawer = el('div', 'pa-ext-drawer');
   const header = el('div', 'pa-ext-header');
-  header.appendChild(el('b', '', '📱 PsycheAtlas 心象小手机 · v1.1.1'));
+  header.appendChild(el('b', '', '📱 PsycheAtlas 心象小手机 · v1.2.0'));
   const chevron = el('span', 'pa-mono', '▾');
   header.appendChild(chevron);
 

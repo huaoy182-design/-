@@ -226,3 +226,117 @@ export function estimateLocalTurnEvent(profile, recentMessages) {
   }
   return { cues, summary: text.slice(0, 220), lotsRecords };
 }
+
+const PERSON_CONTENT_RE = /性格|外貌|年龄|身份|职业|关系|喜好|讨厌|她|他|角色|人物|背景|心理|说话|习惯|personality|appearance|character|age|she |he /i;
+const IGNORED_SPEAKERS = new Set([
+  'user', 'you', 'system', 'assistant', 'narrator', 'gm', 'dm',
+  '我', '你', '他', '她', '它', '系统', '旁白', '提示', '时间', '地点', '场景', '状态', '备注',
+]);
+
+/**
+ * 构造「新登场人物自动识别」提示词（完全独立于酒馆角色卡，结合世界书候选词条与最近对话识别新角色）。
+ * @param {Array<any>} recentMessages
+ * @param {Array<any>} knownProfiles
+ * @param {string[]} [worldCandidateNames=[]]
+ */
+export function buildNewCharacterDiscoveryPrompt(recentMessages, knownProfiles, worldCandidateNames = []) {
+  const existingNames = (Array.isArray(knownProfiles) ? knownProfiles : [])
+    .map((p) => p?.characterName)
+    .filter(Boolean);
+  const dialogue = (Array.isArray(recentMessages) ? recentMessages : [])
+    .slice(-6)
+    .map((m) => ({
+      role: m?.role || 'assistant',
+      name: typeof m?.name === 'string' ? m.name : '',
+      content: String(messageText(m) ?? '').slice(-1200),
+    }))
+    .filter((m) => m.content);
+
+  return [
+    {
+      role: 'system',
+      content: [
+        '你负责从最近剧情对话中识别「刚刚出场、发言或产生互动、且尚未录入档案」的具名人物/NPC（与酒馆角色卡无关）。',
+        '严格排除：玩家/用户本人、已在 existingNames 列表中的人物、无名路人/群体名词、地点与物品。',
+        '若世界书候选名（worldCandidateNames）中有人物出现在本轮对话里，优先采用其标准名并附别名。',
+        '仅返回严格 JSON：{"newCharacters":[{"name":"人物标准名","aliases":["别名"],"dialogueExcerpt":"该人物本轮表现简摘"}]}；若无新人物返回 {"newCharacters":[]}。',
+      ].join('\n'),
+    },
+    {
+      role: 'user',
+      content: JSON.stringify({
+        existingNames,
+        worldCandidateNames: Array.isArray(worldCandidateNames) ? worldCandidateNames.slice(0, 40) : [],
+        dialogue,
+      }),
+    },
+  ];
+}
+
+/**
+ * 纯本地离线兜底的新人物识别器：
+ * 1) 优先比对世界书条目的 keys/comment 是否出现在近期对话中（且条目内容描述人物）；
+ * 2) 补充识别对话中明确署名的出场角色（如 `【美咲】`、`素秋：`）。
+ *
+ * @param {Array<any>} recentMessages
+ * @param {Array<any>} knownProfiles
+ * @param {Array<{ comment?: string, keys?: string[], content?: string }>} [worldInfoEntries=[]]
+ */
+export function discoverLocalNewCharacters(recentMessages, knownProfiles, worldInfoEntries = []) {
+  const msgs = (Array.isArray(recentMessages) ? recentMessages : []).slice(-6);
+  const combinedText = msgs.map((m) => String(messageText(m) ?? '')).join('\n');
+  if (!combinedText.trim()) return [];
+
+  const existingSet = new Set();
+  for (const p of Array.isArray(knownProfiles) ? knownProfiles : []) {
+    if (p?.characterName) existingSet.add(String(p.characterName).trim().toLowerCase());
+    if (p?.characterKey) existingSet.add(String(p.characterKey).trim().toLowerCase());
+  }
+
+  /** @type {Array<{ name: string, aliases: string[], dialogueExcerpt: string }>} */
+  const found = [];
+  const addedLow = new Set();
+  const tryAdd = (rawName, aliases = []) => {
+    const clean = String(rawName || '').trim().replace(/[【】\[\]「」"':：\s]+/g, '');
+    if (clean.length < 2 || clean.length > 16) return;
+    const low = clean.toLowerCase();
+    if (IGNORED_SPEAKERS.has(low) || existingSet.has(low) || addedLow.has(low)) return;
+    addedLow.add(low);
+    found.push({
+      name: clean,
+      aliases: aliases.filter((a) => typeof a === 'string' && a.trim() && a.trim().toLowerCase() !== low),
+      dialogueExcerpt: combinedText.slice(-300),
+    });
+  };
+
+  // 1. 优先从世界书条目比对当前对话中出现的人物名
+  const textLow = combinedText.toLowerCase();
+  for (const entry of Array.isArray(worldInfoEntries) ? worldInfoEntries : []) {
+    const content = typeof entry?.content === 'string' ? entry.content : '';
+    if (!PERSON_CONTENT_RE.test(content)) continue;
+    const keys = Array.isArray(entry?.keys) ? entry.keys : [];
+    const comment = typeof entry?.comment === 'string' ? entry.comment.trim() : '';
+    const hitKey = keys.find((k) => typeof k === 'string' && k.trim().length >= 2 && textLow.includes(k.trim().toLowerCase()));
+    if (hitKey) {
+      const canonical =
+        comment && comment.length >= 2 && comment.length <= 16 && !/设定|世界|规则|背景|说明/.test(comment)
+          ? comment
+          : hitKey.trim();
+      tryAdd(canonical, keys);
+      if (found.length >= 3) return found;
+    }
+  }
+
+  // 2. 补充从对话行首署名识别（如 `【苏晚】` 或 `苏晚：`）
+  const lines = combinedText.split(/[\r\n]+/);
+  for (const line of lines) {
+    const m = /^\s*(?:【([\u4e00-\u9fa5A-Za-z·]{2,10})】|([\u4e00-\u9fa5A-Za-z·]{2,10})\s*[:：])/.exec(line);
+    const speaker = m?.[1] || m?.[2];
+    if (speaker) {
+      tryAdd(speaker);
+      if (found.length >= 3) break;
+    }
+  }
+
+  return found;
+}

@@ -210,31 +210,31 @@ export function mountFloatingModal(controller) {
   let posBottom = 104;
 
   const applyFabPos = (rightPx, bottomPx, visible = false) => {
-    let offRight = Math.round(rightPx);
-    let offBottom = Math.round(bottomPx);
-    if (typeof window !== 'undefined' && document.body) {
-      try {
-        const cs = window.getComputedStyle(document.body);
-        const trapped =
-          (cs.transform && cs.transform !== 'none') ||
-          (cs.filter && cs.filter !== 'none') ||
-          (cs.backdropFilter && cs.backdropFilter !== 'none');
-        if (trapped) {
-          const br = document.body.getBoundingClientRect();
-          offRight = Math.round(rightPx - (window.innerWidth - br.right));
-          offBottom = Math.round(bottomPx - (window.innerHeight - br.bottom));
-        }
-      } catch {
-        // ignore
-      }
+    const winW = typeof window !== 'undefined' && window.innerWidth > 120 ? window.innerWidth : 390;
+    const winH = typeof window !== 'undefined' && window.innerHeight > 160 ? window.innerHeight : 720;
+    const safeRight = Math.round(clamp(rightPx, 8, Math.max(8, winW - 110), 12));
+    const safeBottom = Math.round(clamp(bottomPx, 64, Math.max(64, winH - 64), 104));
+
+    if (visible && document.body && fabHost.parentElement !== document.body) {
+      document.body.appendChild(fabHost);
+    } else if (visible && document.body && !isOpen && document.body.lastElementChild !== fabHost) {
+      document.body.appendChild(fabHost);
     }
+
     fabHost.style.cssText =
-      `position:fixed !important;right:${offRight}px !important;bottom:${offBottom}px !important;` +
+      `position:fixed !important;right:${safeRight}px !important;bottom:${safeBottom}px !important;` +
       'top:auto !important;left:auto !important;width:auto !important;height:auto !important;' +
-      'z-index:2147483640 !important;box-sizing:border-box !important;' +
+      'z-index:2147483645 !important;box-sizing:border-box !important;' +
       'visibility:visible !important;opacity:1 !important;pointer-events:auto !important;transform:none !important;' +
       `display:${visible ? 'block' : 'none'} !important;`;
   };
+
+  if (typeof window !== 'undefined') {
+    window.addEventListener('resize', () => {
+      const s = normalizeSettings(controller.getRuntimeSnapshot().settings);
+      applyFabPos(posRight, posBottom, s.showFloatingHud === true);
+    });
+  }
 
   try {
     const raw = typeof localStorage !== 'undefined' ? localStorage.getItem('pa_hud_pos_v1') : null;

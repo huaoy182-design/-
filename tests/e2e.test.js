@@ -276,7 +276,67 @@ describe('PsycheAtlas 心象图谱端到端闭环与静态架构守卫验收', (
     expect(await listAllCharacters()).toHaveLength(0);
   });
 
-  it('3. 静态架构守卫：零运行时依赖、全相对 .js 导入、core 零宿主耦合、CSS 全 .pa- 命名空间', () => {
+  it('3. 脱离角色卡的新人物自动识别导入 + 比对全局世界书完善五层画像并随消息注入', async () => {
+    const injected = [];
+    const mockChat = [];
+
+    // 模拟当前酒馆打开的是一个“世界观卡”，里面完全没有“白露”的角色卡，只有全局世界书里有“白露”条目
+    globalThis.SillyTavern = {
+      getContext: () => ({
+        characterId: 0,
+        chatId: 'world_story_chat',
+        name2: '都市物语世界观卡',
+        characters: [{ name: '都市物语世界观卡', avatar: 'world_card.png', description: '一个架空现代都市背景。' }],
+        world_info: { globalSelect: ['都市人物志'] },
+        loadWorldInfo: async (bookName) => {
+          if (bookName === '都市人物志') {
+            return {
+              entries: {
+                '0': {
+                  uid: 0,
+                  key: ['白露', '白医生'],
+                  comment: '白露',
+                  content: '白露性格温和耐心、诚实公正，非常自律谨慎。她曾经历一次诊所雨夜转折，从此更懂得依靠朋友支持。',
+                  disable: false,
+                },
+              },
+            };
+          }
+          return { entries: {} };
+        },
+        chat: mockChat,
+        extension_prompt_types: { IN_CHAT: 1 },
+        extension_prompt_roles: { SYSTEM: 0 },
+        setExtensionPrompt: (_k, txt) => injected.push(txt),
+        event_types: {},
+        eventSource: { on() {}, off() {} },
+      }),
+    };
+
+    await updateSettings(createDefaultSettings({ autoEnrollOnChat: true, api: { baseUrl: '', apiKey: '', model: '' } }));
+    await initPsycheAtlas();
+    expect(await listAllCharacters()).toHaveLength(0);
+
+    // 对话中突然出现新人物“白露”（与当前角色卡毫无关系）
+    mockChat.push({ is_user: true, name: 'User', mes: '推开诊所门，我看见白露正在窗边整理病历。' });
+    mockChat.push({ is_user: false, name: '都市物语世界观卡', mes: '白露抬起头温和地笑了笑：“这么晚怎么过来了？”' });
+
+    await runPostTurnEvaluation();
+
+    // 验证：自动识别并导入了独立人物“白露”，且未把世界观卡混进来，同时从全局世界书比对完善了 HEXACO 与叙事转折！
+    const all = await listAllCharacters();
+    expect(all.map((c) => c.characterName)).toContain('白露');
+    const bailu = await getCharacterProfile('白露');
+    expect(bailu.layer2_traits.hexaco.honestyHumility).toBeGreaterThanOrEqual(70);
+    expect(bailu.layer2_traits.hexaco.agreeableness).toBeGreaterThanOrEqual(70);
+    expect(bailu.layer4_narrative.nuclearScenes.length).toBeGreaterThan(0);
+
+    // 验证下一轮发消息时，“白露”的五层记录内容自动随消息注入影响输出！
+    await psycheAtlasIntercept(mockChat, 4096, () => {}, 'normal');
+    expect(injected[injected.length - 1]).toContain('白露');
+  });
+
+  it('4. 静态架构守卫：零运行时依赖、全相对 .js 导入、core 零宿主耦合、CSS 全 .pa- 命名空间', () => {
     const pkg = JSON.parse(readFileSync(resolve(ROOT_DIR, 'package.json'), 'utf8'));
     expect(pkg.dependencies).toBeUndefined();
     expect(Object.keys(pkg.devDependencies || {})).toEqual(['vitest']);
