@@ -86,7 +86,7 @@ import {
 import { forceOpenAndResetModal, mountFloatingModal, resetFloatingOrbPosition } from './ui/floatingModal.js';
 import { mountSettingsDrawer } from './ui/settingsDrawer.js';
 
-const UI_VERSION = '2.0.1';
+const UI_VERSION = '2.0.2';
 
 const runtime = {
   initialized: false,
@@ -259,6 +259,7 @@ export async function bootstrapCharacter(characterKeyOverride = null, force = fa
     let payload = null;
     /** @type {'ai' | 'local'} */
     let source = 'local';
+    let aiError = '';
 
     if (settings.api.baseUrl && settings.api.model) {
       const msgs = buildFiveLayerBootstrapPrompt(
@@ -266,19 +267,28 @@ export async function bootstrapCharacter(characterKeyOverride = null, force = fa
         primaryLore,
         relatedLore,
       );
-      const llmRes = await callAtlasLLM(settings, msgs, { timeoutMs: 26000, maxTokens: 1600 });
+      const bootTimeout = Math.max(Number(settings.api.timeoutMs) || 20000, 50000);
+      const llmRes = await callAtlasLLM(settings, msgs, { timeoutMs: bootTimeout, maxTokens: 4000 });
       if (llmRes.ok) {
         const parsed = safeParseJson(llmRes.content);
         if (parsed.ok && isPlainObject(parsed.data)) {
           payload = parsed.data;
           source = 'ai';
+        } else {
+          aiError = `AI返回JSON解析失败(${parsed.error || '格式异常'})`;
         }
+      } else {
+        aiError = llmRes.error || 'AI接口请求失败';
       }
     }
 
-    // 本地离线提取器绝不读取关联他人词条，只从 primaryLore 提取本人特征
-    if (!payload && primaryLore) {
-      payload = extractLocalFiveLayerBootstrap(profile.characterName || lore.characterName, primaryLore, relatedLore);
+    // 本地离线提取器绝不读取关联他人词条的性格，只从 primaryLore 提取本人特征，并用 relatedLore 梳理社会网络
+    if (!payload && (primaryLore || relatedLore)) {
+      payload = extractLocalFiveLayerBootstrap(
+        profile.characterName || lore.characterName,
+        primaryLore,
+        relatedLore,
+      );
       source = 'local';
     }
 
@@ -296,7 +306,7 @@ export async function bootstrapCharacter(characterKeyOverride = null, force = fa
     const wasBootstrapped = profile.meta.bootstrappedAt !== null;
     const saved = await saveCharacterProfile(targetKey, merged, chatKey);
     syncLiveInjectionIfActive(saved);
-    runtime.lastError = null;
+    runtime.lastError = aiError || null;
     const bookInfo =
       lore?.primaryCount > 0
         ? lore.relatedCount > 0
@@ -305,7 +315,13 @@ export async function bootstrapCharacter(characterKeyOverride = null, force = fa
         : lore?.relatedCount > 0
           ? `无独立主词条，已隔离 ${lore.relatedCount} 条关联他人词条防串人`
           : '基于出场对话';
-    runtime.statusMessage = `已为「${saved.characterName}」完成五层建档（${bookInfo} · ${source === 'ai' ? 'AI解析' : '本地提取'}）`;
+    const modeInfo =
+      source === 'ai'
+        ? 'AI解析填表'
+        : aiError
+          ? `本地降级填表 · ${aiError}`
+          : '本地提取填表';
+    runtime.statusMessage = `已为「${saved.characterName}」完成五层建档（${bookInfo} · ${modeInfo}）`;
     notifyListeners();
 
     // 首次建档时，若当前聊天尚未编译过世界观互动库且已配置主力 API，在后台顺手编译一次（整张角色卡/聊天仅编译一次，所有人物共享）
@@ -706,7 +722,7 @@ export async function runPostTurnEvaluation() {
     const settings = await ensureSettings();
     if (!settings.enabled) return { ok: false, imported: [], message: '心象引擎已暂停' };
 
-    const recentMessages = getRecentMessages(6);
+    const recentMessages = getRecentMessages(10);
     if (recentMessages.length === 0) {
       return { ok: false, imported: [], message: '当前聊天尚无对话内容可扫描' };
     }
@@ -750,13 +766,19 @@ export async function runPostTurnEvaluation() {
         }
       }
 
-      if (discovered.length === 0) {
-        discovered = discoverLocalNewCharacters(recentMessages, allKnown, worldEntries).filter((c) =>
-          isCandidateEvidencedInDialogue(c, recentMessages),
-        );
+      // 始终合并 AI 识别结果与本地世界书在场扫描结果（按名字去重），彻底杜绝 AI 漏扫已出场人物
+      const localDiscovered = discoverLocalNewCharacters(recentMessages, allKnown, worldEntries).filter((c) =>
+        isCandidateEvidencedInDialogue(c, recentMessages),
+      );
+      const mergedMap = new Map();
+      for (const c of [...discovered, ...localDiscovered]) {
+        const k = String(c?.name || '').trim().toLowerCase();
+        if (!k || mergedMap.has(k)) continue;
+        mergedMap.set(k, c);
       }
+      discovered = Array.from(mergedMap.values());
 
-      for (const cand of discovered.slice(0, 2)) {
+      for (const cand of discovered.slice(0, 6)) {
         const key = normalizeCharacterKey(cand.name);
         if (await hasCharacterProfile(key, capturedChatKey)) continue;
         let prof = await getCharacterProfile(key, {
@@ -779,7 +801,8 @@ export async function runPostTurnEvaluation() {
         let source = 'local';
         if ((primaryLore || relatedLore) && settings.api.baseUrl && settings.api.model) {
           const bootMsgs = buildFiveLayerBootstrapPrompt(cand.name, primaryLore, relatedLore);
-          const bootRes = await callAtlasLLM(settings, bootMsgs, { timeoutMs: 24000, maxTokens: 1400 });
+          const bootTimeout = Math.max(Number(settings.api.timeoutMs) || 20000, 50000);
+          const bootRes = await callAtlasLLM(settings, bootMsgs, { timeoutMs: bootTimeout, maxTokens: 4000 });
           if (bootRes.ok) {
             const p = safeParseJson(bootRes.content);
             if (p.ok && isPlainObject(p.data)) {
@@ -788,7 +811,7 @@ export async function runPostTurnEvaluation() {
             }
           }
         }
-        if (!payload && primaryLore) {
+        if (!payload && (primaryLore || relatedLore)) {
           payload = extractLocalFiveLayerBootstrap(cand.name, primaryLore, relatedLore);
           source = 'local';
         }

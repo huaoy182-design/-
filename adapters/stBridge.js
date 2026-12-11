@@ -495,10 +495,8 @@ function classifyWorldEntryOwnership(entry, namesLow) {
       if (RELATION_OF_TARGET_RE.test(after) || (before.length >= 2 && /[（\(]/.test(cleanComment))) {
         return 'related';
       }
-      // 标题就是本人名（或「苏灿灿·丹修」这类本人附注）-> primary
-      if (commentLow === nm || commentLow.startsWith(nm)) {
-        return 'primary';
-      }
+      // 标题包含本人名且并非「X的母亲/师父」等他人关系标题（兼容「合欢宗·苏灿灿」「角色-苏灿灿」等前缀）-> primary
+      return 'primary';
     }
   }
 
@@ -511,7 +509,9 @@ function classifyWorldEntryOwnership(entry, namesLow) {
 
   // 3) 若主关键词 keys[0] 直接命中目标人物名 -> primary；若 keys[0] 是别人、目标人物只是排在后面的副触发词 -> related
   if (firstKeyLow) {
-    if (namesLow.some((nm) => firstKeyLow === nm)) return 'primary';
+    if (namesLow.some((nm) => firstKeyLow === nm || (nm.length >= 2 && firstKeyLow.includes(nm) && !RELATION_OF_TARGET_RE.test(firstKeyLow)))) {
+      return 'primary';
+    }
     if (keysLow.slice(1).some((k) => namesLow.some((nm) => k === nm || (nm.length >= 2 && k.includes(nm))))) {
       return 'related';
     }

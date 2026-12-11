@@ -43,12 +43,24 @@ function cleanJson(text) {
   return result;
 }
 
+function extractOutermostJson(text) {
+  const s = String(text || '');
+  const fenceMatch = s.match(/```(?:json|jsonc)?\s*\n?([\s\S]*?)```/i);
+  const candidate = fenceMatch ? fenceMatch[1].trim() : s.trim();
+  const start = candidate.indexOf('{');
+  const end = candidate.lastIndexOf('}');
+  if (start !== -1 && end > start) {
+    return candidate.slice(start, end + 1);
+  }
+  return candidate;
+}
+
 export function safeParseJson(rawText) {
   try {
     if (typeof rawText !== 'string') return { ok: false, error: 'Expected JSON text', rawText };
-    const text = cleanJson(rawText).trim();
-    const unfenced = text.replace(/^```(?:json|jsonc)?\s*\n?/i, '').replace(/\s*```$/, '');
-    return { ok: true, data: JSON.parse(unfenced) };
+    const cleaned = cleanJson(rawText).trim();
+    const extracted = extractOutermostJson(cleaned);
+    return { ok: true, data: JSON.parse(extracted) };
   } catch (error) {
     return { ok: false, error: error.message, rawText };
   }
@@ -637,7 +649,10 @@ export function extractStoryProse(rawText) {
 }
 
 const ACTIVE_ACTION_VERB_RE =
-  /^(?:[^\u4e00-\u9fa5，。！？；：、\n]{0,4})(?:的(?:声音|语气|眼神|目光|眸子|视线|手指|指尖|手|手腕|脸|面颊|嘴角|唇角|眉头|肩|身影|脚步|呼吸|发梢|衣袖|身子|身体|耳根|鼻尖|睫毛)|(?:(?!的)[\u4e00-\u9fa5]){0,12}(?:说|道|问|笑|叹|哼|叫|喊|答|回|嘀咕|开口|低声|轻声|冷声|沉声|柔声|呢喃|反问|打断|走|来|站|坐|看|望|盯|瞥|抬|低|转|伸|拉|握|攥|推|抱|拍|敲|点|摇|皱|挑|咬|红|颤|愣|顿|停|冲|扑|退|闪|挥|拔|拿|递|端|倒|喝|吃|写|翻|睁|闭|靠|凑|迈|起身|坐下|迎|挡|护|拦|扶|接|放|收|甩|扯|挽|捏|按|压|摸|拭|整理|偏头|侧身|点头|摇头|转身|回头|抬头|低头|眨眼|抿唇|勾唇|冷笑|轻笑|苦笑|微笑|笑了|说道|问道|答道|笑道))/;
+  /^(?:[^\u4e00-\u9fa5，。！？；：、\n]{0,4})(?:的(?:声音|语气|眼神|目光|眸子|视线|手指|指尖|手|手腕|脸|面颊|嘴角|唇角|眉头|肩|身影|脚步|呼吸|发梢|衣袖|身子|身体|耳根|鼻尖|睫毛|神色|表情|脸色|声音|话音|动作|步伐)|(?:(?!的)[\u4e00-\u9fa5]){0,14}(?:说|道|问|笑|叹|哼|叫|喊|答|回|应|嗯|嘀咕|开口|低声|轻声|冷声|沉声|柔声|呢喃|反问|打断|走|来|站|坐|看|望|盯|瞥|睨|瞧|瞅|抬|低|垂|转|伸|拉|握|攥|推|抱|搂|拍|敲|点|摇|摆|皱|蹙|挑|咬|红|颤|抖|愣|怔|顿|停|冲|扑|退|闪|挥|拔|拿|递|端|倒|喝|吃|写|翻|睁|闭|靠|依|贴|蹭|凑|迈|起身|坐下|迎|挡|护|拦|扶|接|放|收|甩|扯|挽|捏|按|压|摸|搓|拭|掀|拂|解|脱|穿|披|系|理|整理|偏头|侧身|点头|摇头|转身|回头|抬头|低头|眨眼|抿唇|勾唇|冷笑|轻笑|苦笑|微笑|笑了|说道|问道|答道|笑道|闻言|见状|听罢|听完|话音|神色|面色|脸色|眸光|眼底|心中|心里|心头|顿时|连忙|立刻|急忙|忽然|突然|轻轻|微微|缓缓|静静|默默|冷冷|淡淡|柔柔|软软|紧绷|绷紧|微动|一变|一沉|一亮|一紧|一软|一红|一白|不语|沉默|叹气|喘息|呼吸|轻喘|低吟|失笑|嗤笑|哼声|出声|发声|上前|退后|走近|走来|离开|留下|跟上|陪着|守着|等着|看着|望着|盯着|笑着|哭着|说着|低着|仰起|垂下|举起|放下|伸出|缩回|迈步|驻足))/;
+
+const PRESENCE_BEFORE_RE =
+  /(?:只见|正是|身旁的|一旁的|对面的|面前的|眼前的|怀里的|桌边的|门外的|门口的|床边的|窗边的|身后的|身前的|走进来的|走过来的|站着的|坐着的|靠着的|靠过来的|跟在身后的|站在[^\u3002\uff01\uff1f\n]{1,8}的|坐在[^\u3002\uff01\uff1f\n]{1,8}的)$/;
 
 const MENTION_ONLY_PREFIX_RE =
   /(?:听说|提起|说到|提到|谈起|聊起|聊到|想起|想到|记得|关于|打听|寻找|去找|想念|念叨|寄给|托人|类似|如同|比不上|比得上|不如|不像|不像那|传闻|据说|听闻)$/;
@@ -666,13 +681,16 @@ export function hasActivePresenceInProse(name, proseText, aliases = []) {
   );
   if (needles.length === 0) return false;
 
-  // 1) 行首明确署名发言（如 `【苏灿灿】...` 或 `苏灿灿：...`）
+  // 1) 行首明确署名发言（如 `【苏灿灿】...` 或 `苏灿灿：...`）或紧接引号发言（如 `苏灿灿“哼”了一声`）
   for (const nm of needles) {
-    const speakerRe = new RegExp(`(?:^|\\n)\\s*(?:【${escapeRegExp(nm)}】|${escapeRegExp(nm)}\\s*[:：])`);
+    const esc = escapeRegExp(nm);
+    const speakerRe = new RegExp(`(?:^|\\n)\\s*(?:【${esc}】|${esc}\\s*[:：])`);
     if (speakerRe.test(prose)) return true;
+    const directQuoteRe = new RegExp(`${esc}\\s*[“"「『]`);
+    if (directQuoteRe.test(prose)) return true;
   }
 
-  // 2) 剥离双引号/直角引号内的台词正文，只检查「旁白叙述层」中该人物是否作为行动/说话主语出现
+  // 2) 剥离双引号/直角引号内的台词正文，只检查「旁白叙述层」中该人物是否作为行动/说话/在场主语出现
   // （若某人只出现在别人的“……”台词里，例如别人说“听说林清雪闭关了”，旁白层完全不会命中！）
   const narrationOnly = prose
     .replace(/[“"][^”"\n]*[”"]/g, '，')
@@ -684,10 +702,14 @@ export function hasActivePresenceInProse(name, proseText, aliases = []) {
     let m;
     while ((m = nmRe.exec(narrationOnly)) !== null) {
       const idx = m.index;
-      const before = narrationOnly.slice(Math.max(0, idx - 8), idx).trim();
-      const after = narrationOnly.slice(idx + nm.length, idx + nm.length + 30);
+      const before = narrationOnly.slice(Math.max(0, idx - 12), idx).trim();
+      const after = narrationOnly.slice(idx + nm.length, idx + nm.length + 34);
       // 若紧接在「听说/提起/想起/关于」等提及动词之后，视为路过提及而非本人在场行动
       if (MENTION_ONLY_PREFIX_RE.test(before)) continue;
+      // 前置在场引入句式（如「只见苏灿灿」「身旁的陆梦」「走进来的正是林清雪」）
+      if (PRESENCE_BEFORE_RE.test(before) && !/^的(?:母亲|父亲|师父|师尊|姐姐|妹妹|哥哥|弟弟|朋友|闺蜜|家人|手下|侍女)/.test(after)) {
+        return true;
+      }
       // 检查紧随其后是否接了本人的动作/发言/神态描写
       if (ACTIVE_ACTION_VERB_RE.test(after)) return true;
     }
@@ -707,11 +729,11 @@ export function buildNewCharacterDiscoveryPrompt(recentMessages, knownProfiles, 
     .map((p) => p?.characterName)
     .filter(Boolean);
   const dialogue = (Array.isArray(recentMessages) ? recentMessages : [])
-    .slice(-6)
+    .slice(-10)
     .map((m) => ({
       role: m?.role || 'assistant',
       name: typeof m?.name === 'string' ? m.name : '',
-      content: extractStoryProse(String(messageText(m) ?? '')).slice(-1200),
+      content: extractStoryProse(String(messageText(m) ?? '')).slice(-2800),
     }))
     .filter((m) => m.content);
 
@@ -754,7 +776,7 @@ export function buildNewCharacterDiscoveryPrompt(recentMessages, knownProfiles, 
  * @param {Array<{ comment?: string, keys?: string[], content?: string }>} [worldInfoEntries=[]]
  */
 export function discoverLocalNewCharacters(recentMessages, knownProfiles, worldInfoEntries = []) {
-  const msgs = (Array.isArray(recentMessages) ? recentMessages : []).slice(-6);
+  const msgs = (Array.isArray(recentMessages) ? recentMessages : []).slice(-10);
   const proseText = msgs.map((m) => extractStoryProse(String(messageText(m) ?? ''))).filter(Boolean).join('\n');
   if (!proseText.trim()) return [];
 

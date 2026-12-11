@@ -4,8 +4,11 @@ import {
   applyFiveLayerBootstrap,
   buildFiveLayerBootstrapPrompt,
   extractLocalFiveLayerBootstrap,
+  hasActivePresenceInProse,
   mergeSocialNetworkUpdates,
+  safeParseJson,
 } from '../core/aiExtractor.js';
+import { findWorldInfoForCharacter } from '../adapters/stBridge.js';
 import { buildDirectorPrompt } from '../core/directorBuilder.js';
 
 describe('v2.0.0 微系统社会关系网络（Social Network）验收', () => {
@@ -102,5 +105,25 @@ describe('v2.0.0 微系统社会关系网络（Social Network）验收', () => {
     expect(out).toContain('内隐动机偏重掌控/影响力');
     expect(out).toContain('触发压力');
     expect(out).toContain('惯性循环');
+  });
+
+  it('6. 修复漏扫与填表失败：safeParseJson 容错前后缀文案、hasActivePresenceInProse 覆盖自然叙述且不误读、世界书前缀标题归为 primary', () => {
+    const dirty = '好的，以下是分析：\n<think>先思考一下</think>\n```json\n{"immutableCore":{"summary":"外冷内热"}}\n```\n希望有帮助。';
+    const parsed = safeParseJson(dirty);
+    expect(parsed.ok).toBe(true);
+    expect(parsed.data.immutableCore.summary).toBe('外冷内热');
+
+    expect(hasActivePresenceInProse('苏灿灿', '苏灿灿闻言一怔，随后轻轻应了一声。')).toBe(true);
+    expect(hasActivePresenceInProse('陆梦', '身旁的陆梦正静静看着这一幕。')).toBe(true);
+    expect(hasActivePresenceInProse('美咲', '美咲“哼”了一声，扭过头去。')).toBe(true);
+    expect(hasActivePresenceInProse('林清雪', '苏灿灿笑道：“听说林清雪最近闭关了。”')).toBe(false);
+    expect(hasActivePresenceInProse('苏灿灿', '苏灿灿的母亲走过来叮嘱了几句。')).toBe(false);
+
+    const matched = findWorldInfoForCharacter('苏灿灿', [
+      { bookName: '修仙录', comment: '合欢宗·苏灿灿', keys: ['苏灿灿'], content: '性格外冷内热' },
+      { bookName: '修仙录', comment: '苏灿灿的母亲', keys: ['林夫人', '苏灿灿'], content: '林夫人性格严厉' },
+    ]);
+    expect(matched.primaryEntries.map((e) => e.comment)).toEqual(['合欢宗·苏灿灿']);
+    expect(matched.relatedEntries.map((e) => e.comment)).toEqual(['苏灿灿的母亲']);
   });
 });

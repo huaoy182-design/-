@@ -139,7 +139,7 @@ export async function callAtlasLLM(rawSettings, messages, options = {}) {
   try {
     let resp = await sendOnce(initialJsonMode);
     let bodyText = await resp.text();
-    if (initialJsonMode && !resp.ok && (resp.status === 400 || resp.status === 422) && /response_format|json_object/i.test(bodyText)) {
+    if (initialJsonMode && !resp.ok && (resp.status === 400 || resp.status === 422)) {
       resp = await sendOnce(false);
       bodyText = await resp.text();
     }
