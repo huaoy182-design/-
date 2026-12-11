@@ -597,6 +597,37 @@ export function normalizeChatKey(raw) {
   return cleaned ? cleaned.slice(0, 160) : 'default_chat';
 }
 
+/** @param {unknown} raw */
+export function normalizeImmutableCore(raw) {
+  const src = isPlainObject(raw) ? raw : {};
+  const locked = src.locked === true;
+  const lockedAt =
+    locked && typeof src.lockedAt === 'number' && Number.isFinite(src.lockedAt) && src.lockedAt > 0
+      ? Math.floor(src.lockedAt)
+      : null;
+  return {
+    summary: typeof src.summary === 'string' ? src.summary.trim().slice(0, 240) : '',
+    locked,
+    lockedAt,
+  };
+}
+
+/** @param {unknown} raw */
+export function normalizeLiveProjection(raw) {
+  const src = isPlainObject(raw) ? raw : {};
+  const validSources = new Set(['ai', 'local', 'manual']);
+  return {
+    innerThought: typeof src.innerThought === 'string' ? src.innerThought.trim().slice(0, 320) : '',
+    nextBehavior: typeof src.nextBehavior === 'string' ? src.nextBehavior.trim().slice(0, 320) : '',
+    updatedAt:
+      typeof src.updatedAt === 'number' && Number.isFinite(src.updatedAt) && src.updatedAt > 0
+        ? Math.floor(src.updatedAt)
+        : null,
+    source: validSources.has(src.source) ? src.source : 'local',
+    manualOverride: src.manualOverride === true,
+  };
+}
+
 /**
  * 归一化单个角色的完整五层心理学 + LOTS 档案（纯函数，不修改入参）。
  * @param {unknown} raw
@@ -652,6 +683,8 @@ export function normalizeCharacterProfile(raw, options = {}) {
     layer3_adaptations: normalizeAdaptations(src.layer3_adaptations),
     layer4_narrative: normalizeNarrative(src.layer4_narrative),
     layer5_ecology5p: normalizeEcology5P(src.layer5_ecology5p),
+    immutableCore: normalizeImmutableCore(src.immutableCore),
+    liveProjection: normalizeLiveProjection(src.liveProjection),
     lots: normalizeLots(src.lots, now),
     manualLocks: normalizeManualLocks(src.manualLocks),
     history,

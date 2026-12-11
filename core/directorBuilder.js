@@ -71,6 +71,7 @@ function directorDetails(profile, options) {
     `内外反差：「${compact(topBlindspot.construct, 32)}」自评${topBlindspot.selfScore}、旁观${topBlindspot.otherScore}；${compact(topBlindspot.maskNote, 80)}` : '';
   const primary = extreme ? `先拉开距离、缩短回应；缓过来后再${stance}` : stance;
   const traitNote = compact(profile.layer2_traits.traitExpressionNotes, 56);
+  const coreSummary = compact(profile.immutableCore?.summary, 120);
   const motiveGap = compact(profile.layer3_adaptations.implicitMotives?.explicitVsImplicitGap, 56);
   const microEco = compact(profile.layer5_ecology5p.ecology?.microsystem, 44);
   const boundary = ['努力控制' + brake, extreme ? '张力过高时先止损，暂缓复杂解释或重大承诺' : '通过语气和动作表现心理变化',
@@ -79,9 +80,69 @@ function directorDetails(profile, options) {
     presenting && `当前处境「${compact(presenting, 60)}」`,
     !presenting && microEco && `所处环境「${microEco}」`,
     protective[0] && `可借力「${compact(protective[0], 60)}」`].filter(Boolean).join('；');
+
+  // 结合当前五层数值自动推演「内心想法」与「接下来行为表现」（若用户或本轮 AI 已写入则优先展示）
+  const moodDesc =
+    state.tension >= 75
+      ? '心里绷得很紧，生怕局势失控'
+      : state.valence <= -45
+        ? '心头沉闷发堵，带着挥之不去的委屈或烦躁'
+        : state.valence >= 45
+          ? '心情轻快舒展，对眼前的互动抱有好感与期待'
+          : state.arousal >= 70
+            ? '神经高度警觉，注意力全被眼前这件事牵动'
+            : state.energy <= 30
+              ? '精力有些透支，只想省些力气慢慢应对'
+              : '内心大体平稳，一边观察一边权衡分寸';
+  const frustNote =
+    state.sdt[frust] >= 55
+      ? `眼下最在意的是${SDT_SPECS[frust].label}（${Math.round(state.sdt[frust])}）`
+      : state.sdt[sat] >= 65
+        ? `${SDT_SPECS[sat].label}让人多了几分底气`
+        : '';
+  const schemaThought = activeSchema
+    ? `脑海里隐约冒出「${compact(activeSchema.coreBeliefText || activeSchema.schemaType, 42)}」的念头`
+    : '';
+  const autoThought = [
+    moodDesc,
+    frustNote,
+    schemaThought,
+    coreSummary ? `无论如何都守住自己「${compact(coreSummary, 48)}」的底线` : '',
+  ]
+    .filter(Boolean)
+    .join('；') + '。';
+
+  const autoBehavior = [
+    primary,
+    copingSummary ? `同时以${copingSummary}的方式外显` : '',
+    extreme ? '话语偏短且留有戒备余地' : '通过自然语气与细节动作表现出来',
+  ]
+    .filter(Boolean)
+    .join('，') + '。';
+
+  const proj = profile.liveProjection || {};
+  const effectiveThought = compact(proj.innerThought, 160) || compact(autoThought, 160);
+  const effectiveBehavior = compact(proj.nextBehavior, 160) || compact(autoBehavior, 160);
+
   return {
     summaryBadge, dominantLabel, activeSchema, topBlindspot: topBlindspot ?? null, triggeredCaps, copingSummary,
-    current, blindspot, primary, narrativeHint, boundary,
+    coreSummary, current, blindspot, primary, narrativeHint, boundary,
+    autoThought: compact(autoThought, 260),
+    autoBehavior: compact(autoBehavior, 260),
+    effectiveThought,
+    effectiveBehavior,
+  };
+}
+
+/**
+ * 结合当前五层数值实时推演「此时人物内心想法」与「接下来行为表现」（纯函数，供每轮演化与手动调参后调用）。
+ */
+export function synthesizeLiveProjection(profile, options = {}) {
+  const details = directorDetails(profile, options);
+  return {
+    innerThought: details.autoThought,
+    nextBehavior: details.autoBehavior,
+    summaryBadge: details.summaryBadge,
   };
 }
 
@@ -106,13 +167,16 @@ function compilePrompt(profile, options, details) {
     remaining -= line.length + 1;
     return line;
   };
+  const coreAnchor = fit(details.coreSummary && `核心性格底色（不可违背）：${details.coreSummary}。`);
+  const innerLine = fit(details.effectiveThought && `此时内心想法：${details.effectiveThought}`);
+  const nextLine = fit(details.effectiveBehavior && `接下来行为表现：${details.effectiveBehavior}`);
   const current = fit(details.current);
   const blindspot = fit(details.blindspot);
   const coping = details.copingSummary && fit(`调节与防御：${details.copingSummary}。`);
   const narrative = fit(details.narrativeHint && `叙事暗线：${details.narrativeHint}。`);
   const boundary = fit(`生态与表现边界：${details.boundary}。`);
   const action = coping ? `${primary}${coping.slice('调节与防御：'.length)}` : primary;
-  return [header, current, blindspot, action, narrative, boundary].filter(Boolean).join('\n');
+  return [header, coreAnchor, innerLine, nextLine, current, blindspot, action, narrative, boundary].filter(Boolean).join('\n');
 }
 
 export function buildDirectorPrompt(profile, options = {}) {

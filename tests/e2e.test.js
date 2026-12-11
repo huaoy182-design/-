@@ -13,6 +13,8 @@ import {
 import { callAtlasLLM, fetchAvailableModels, testAtlasApiConnection } from '../adapters/apiClient.js';
 import {
   applyManualInjectionNow,
+  bootstrapCharacter,
+  confirmImmutableCore,
   deleteCharacterProfile,
   ensureCharacterProfile,
   getRuntimeSnapshot,
@@ -363,7 +365,114 @@ describe('PsycheAtlas 心象图谱端到端闭环与静态架构守卫验收', (
     expect(await listAllCharacters(chatKeyB)).toHaveLength(0);
   });
 
-  it('4. 静态架构守卫：零运行时依赖、全相对 .js 导入、core 零宿主耦合、CSS 全 .pa- 命名空间', () => {
+  it('4. 过滤非人地点（坊市）+ 清洗前缀（人物详情苏灿灿->苏灿灿）+ 世界书自动填满叙事5P + 不可改性格底色锁 + 心声行动推演', async () => {
+    const injected = [];
+    const mockChat = [];
+
+    globalThis.SillyTavern = {
+      getContext: () => ({
+        characterId: 0,
+        chatId: 'xianxia_market_chat',
+        getCurrentChatId: () => 'xianxia_market_chat',
+        name2: '修仙世界观',
+        characters: [{ name: '修仙世界观', avatar: 'xianxia.png', description: '修仙背景。' }],
+        world_info: { globalSelect: ['修仙设定集'] },
+        loadWorldInfo: async () => ({
+          entries: {
+            '0': {
+              uid: 0,
+              key: ['坊市'],
+              comment: '坊市',
+              content: '坊市是青云城最热闹的交易地点，背景繁华，她平时常来这里逛摊位。',
+              disable: false,
+            },
+            '1': {
+              uid: 1,
+              key: ['苏灿灿'],
+              comment: '人物详情：苏灿灿',
+              content: '姓名：苏灿灿，性格热情开朗、正直守信，在宗门里很受朋友信任。她曾经历一次秘境遇险转折，从此更懂得守护同伴。',
+              disable: false,
+            },
+          },
+        }),
+        chat: mockChat,
+        extension_prompt_types: { IN_CHAT: 1 },
+        extension_prompt_roles: { SYSTEM: 0 },
+        setExtensionPrompt: (_k, txt) => injected.push(txt),
+        event_types: {},
+        eventSource: { on() {}, off() {} },
+      }),
+    };
+
+    await updateSettings(createDefaultSettings({ autoEnrollOnChat: true, api: { baseUrl: '', apiKey: '', model: '' } }));
+    await initPsycheAtlas();
+    const chatKey = getCurrentChatKey();
+
+    mockChat.push({ is_user: true, name: 'User', mes: '我们在坊市门口碰见了苏灿灿。' });
+    mockChat.push({ is_user: false, name: '修仙世界观', mes: '苏灿灿在坊市摊位前笑着朝你挥手。' });
+
+    await runPostTurnEvaluation();
+
+    // 1) 严格排除非人地点「坊市」，并剥离「人物详情：」前缀只保留「苏灿灿」
+    const names = (await listAllCharacters(chatKey)).map((c) => c.characterName);
+    expect(names).toEqual(['苏灿灿']);
+    expect(names).not.toContain('坊市');
+    expect(names).not.toContain('人物详情苏灿灿');
+
+    // 2) 比对世界书自动填写第4层叙事、第5层生态5P、不可改性格底色以及心声行动
+    const bootRes = await bootstrapCharacter('苏灿灿', true);
+    expect(bootRes.ok).toBe(true);
+    const su = await getCharacterProfile('苏灿灿', { chatKey });
+    expect(su.layer4_narrative.sequenceTone).not.toBe('unencoded');
+    expect(su.layer4_narrative.themeFocus).not.toBe('unencoded');
+    expect(su.layer4_narrative.autobiographicalReasoning.length).toBeGreaterThan(5);
+    expect(su.layer4_narrative.nuclearScenes.length).toBeGreaterThan(0);
+    expect(su.layer5_ecology5p.fiveP.presenting.length).toBeGreaterThan(0);
+    expect(su.immutableCore.summary.length).toBeGreaterThan(0);
+    expect(su.liveProjection.innerThought.length).toBeGreaterThan(0);
+    expect(su.liveProjection.nextBehavior.length).toBeGreaterThan(0);
+
+    // 3) 确定不可更改的性格底色后，再次重读世界书 AI 绝不可再覆盖此栏目
+    await confirmImmutableCore('苏灿灿', '热情仗义、嘴快心直、绝不抛弃同伴');
+    await bootstrapCharacter('苏灿灿', true);
+    const afterReboot = await getCharacterProfile('苏灿灿', { chatKey });
+    expect(afterReboot.immutableCore.locked).toBe(true);
+    expect(afterReboot.immutableCore.summary).toBe('热情仗义、嘴快心直、绝不抛弃同伴');
+
+    // 4) 手动调整数值自动刷新内心想法，且手动改写后的心声与行为表现直接注入下一轮发送的提示词
+    await updateCharacterFromUI(
+      '苏灿灿',
+      (d) => {
+        d.layer3_adaptations.state.tension = 84;
+        return d;
+      },
+      { refreshProjection: true },
+    );
+    const afterTension = await getCharacterProfile('苏灿灿', { chatKey });
+    expect(afterTension.liveProjection.innerThought).toContain('绷得很紧');
+
+    await updateCharacterFromUI(
+      '苏灿灿',
+      (d) => {
+        d.liveProjection = {
+          innerThought: '总觉得坊市里有人在暗中盯着我们，得先拉他去茶楼避一避。',
+          nextBehavior: '压低声音笑着挽住对方袖子，不动声色往街角茶楼方向带路。',
+          updatedAt: Date.now(),
+          source: 'manual',
+          manualOverride: true,
+        };
+        return d;
+      },
+      { refreshProjection: false },
+    );
+    await psycheAtlasIntercept(mockChat, 4096, () => {}, 'normal');
+    const finalPrompt = injected[injected.length - 1];
+    expect(finalPrompt).toContain('核心性格底色（不可违背）：热情仗义、嘴快心直、绝不抛弃同伴');
+    expect(finalPrompt).toContain('暗中盯着我们');
+    expect(finalPrompt).toContain('往街角茶楼方向带路');
+  });
+
+  it('5. 静态架构守卫：零运行时依赖、全相对 .js 导入、core 零宿主耦合、CSS 全 .pa- 命名空间', () => {
     const pkg = JSON.parse(readFileSync(resolve(ROOT_DIR, 'package.json'), 'utf8'));
     expect(pkg.dependencies).toBeUndefined();
     expect(Object.keys(pkg.devDependencies || {})).toEqual(['vitest']);

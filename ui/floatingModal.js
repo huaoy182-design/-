@@ -31,7 +31,7 @@ import {
   normalizeSettings,
   round1,
 } from '../core/schema.js';
-import { buildLivePreview } from '../core/directorBuilder.js';
+import { buildLivePreview, synthesizeLiveProjection } from '../core/directorBuilder.js';
 import { recomputeLotsDiscrepancies } from '../core/narrativeLots.js';
 
 /** @type {(() => Promise<void>) | null} */
@@ -512,6 +512,7 @@ export function mountFloatingModal(controller) {
     { id: 'adapt', label: '适应机制' },
     { id: 'narr5p', label: '叙事5P' },
     { id: 'lots', label: 'LOTS' },
+    { id: 'projection', label: '心声行动' },
   ];
   /** @type {Record<string, { btn: HTMLButtonElement, body: HTMLElement }>} */
   const detailTabs = {};
@@ -564,18 +565,33 @@ export function mountFloatingModal(controller) {
     scrollWrap.scrollTop = 0;
   };
 
-  function mutateSelected(mutator, debounce = true) {
+  function mutateSelected(mutator, debounce = true, options = {}) {
     if (!selectedCharKey || !draftProfile) return;
     mutator(draftProfile);
     draftProfile.lots.discrepancies = recomputeLotsDiscrepancies(draftProfile.lots.records);
+    const shouldRefreshProj = options.refreshProjection !== false;
+    if (shouldRefreshProj) {
+      const synth = synthesizeLiveProjection(draftProfile);
+      draftProfile.liveProjection = {
+        innerThought: synth.innerThought,
+        nextBehavior: synth.nextBehavior,
+        updatedAt: Date.now(),
+        source: 'local',
+        manualOverride: false,
+      };
+    }
     renderDetail();
 
     const targetKey = selectedCharKey;
     const commit = () => {
-      controller.updateCharacterFromUI(targetKey, (d) => {
-        mutator(d);
-        return d;
-      });
+      controller.updateCharacterFromUI(
+        targetKey,
+        (d) => {
+          mutator(d);
+          return d;
+        },
+        { refreshProjection: shouldRefreshProj },
+      );
     };
     if (!debounce) {
       commit();
@@ -939,7 +955,7 @@ export function mountFloatingModal(controller) {
   schemaCard.appendChild(btnAddSchema);
   detailTabs.adapt.body.appendChild(schemaCard);
 
-  // --- 详情页 Tab 4：第 4 层叙事 + 第 5 层生态与 5P ---
+  // --- 详情页 Tab 4：第 4 层叙事 + 第 5 层生态与 5P + 不可更改性格底色 ---
   const loreRebtn = /** @type {HTMLButtonElement} */ (
     el('button', 'pa-btn pa-btn-primary pa-btn-full', '📚 比对世界书完善五层画像')
   );
@@ -948,9 +964,13 @@ export function mountFloatingModal(controller) {
     if (!selectedCharKey) return;
     loreRebtn.disabled = true;
     const origText = loreRebtn.textContent;
-    loreRebtn.textContent = '⏳ 正在比对世界书…';
+    loreRebtn.textContent = '⏳ 正在比对世界书并填写表单…';
     try {
       const res = await controller.bootstrapCharacter(selectedCharKey, true);
+      if (res?.profile) {
+        draftProfile = normalizeCharacterProfile(res.profile);
+        renderDetail();
+      }
       showToast(res?.message || '世界书比对完成', res?.ok ? 'ok' : 'err');
       await refreshPhone();
     } catch (err) {
@@ -961,6 +981,56 @@ export function mountFloatingModal(controller) {
     }
   });
   detailTabs.narr5p.body.appendChild(loreRebtn);
+
+  const coreCard = el('div', 'pa-card');
+  const coreHead = el('div', 'pa-row-between');
+  coreHead.appendChild(el('span', 'pa-section-title', '💎 不可更改的性格底色'));
+  const coreLockBadge = el('span', 'pa-badge', '待确认');
+  coreHead.appendChild(coreLockBadge);
+  const txtImmutableCore = /** @type {HTMLTextAreaElement} */ (el('textarea', 'pa-textarea'));
+  txtImmutableCore.placeholder = '用简短几个词或几句话概括基本性格底色与行为方式（如：嘴硬心软、重承诺、冷静克制但护短）…';
+  txtImmutableCore.addEventListener('change', () => {
+    mutateSelected(
+      (d) => {
+        d.immutableCore = {
+          ...(d.immutableCore || { locked: false, lockedAt: null }),
+          summary: txtImmutableCore.value.trim().slice(0, 240),
+        };
+      },
+      false,
+      { refreshProjection: true },
+    );
+  });
+  const btnConfirmCore = /** @type {HTMLButtonElement} */ (
+    el('button', 'pa-btn pa-btn-primary pa-btn-full', '🔒 确定性格底色（确认后 AI 永不再修改）')
+  );
+  btnConfirmCore.type = 'button';
+  bindMobileSafeTap(btnConfirmCore, async () => {
+    if (!selectedCharKey) return;
+    const text = txtImmutableCore.value.trim();
+    if (!text) {
+      showToast('请先填写简短的性格底色，再点击确定锁定', 'err');
+      return;
+    }
+    btnConfirmCore.disabled = true;
+    try {
+      const saved = await controller.confirmImmutableCore(selectedCharKey, text);
+      if (saved) {
+        draftProfile = normalizeCharacterProfile(saved);
+        renderDetail();
+      }
+      showToast('🔒 已确定性格底色，此后 AI 不会再修改此栏目', 'ok');
+    } catch (err) {
+      showToast(`锁定失败：${err instanceof Error ? err.message : String(err)}`, 'err');
+    } finally {
+      btnConfirmCore.disabled = false;
+    }
+  });
+  coreCard.appendChild(coreHead);
+  coreCard.appendChild(txtImmutableCore);
+  coreCard.appendChild(btnConfirmCore);
+  coreCard.appendChild(el('div', 'pa-muted', '提示：你可随时手动修改；点击“确定”后，AI 自动演化与世界书重读都将永久跳过此栏目。'));
+  detailTabs.narr5p.body.appendChild(coreCard);
 
   const narrCard = el('div', 'pa-card');
   narrCard.appendChild(el('div', 'pa-section-title', '第 4 层 · McAdams 叙事身份'));
@@ -1135,6 +1205,87 @@ export function mountFloatingModal(controller) {
   histCard.appendChild(histHead);
   histCard.appendChild(histListBox);
   detailTabs.lots.body.appendChild(histCard);
+
+  // --- 详情页 Tab 6：心声行动（每轮填表与数值修正后自动结合数值输出内心想法与接下来行为表现，可手动修改） ---
+  const projCard = el('div', 'pa-card');
+  const projHead = el('div', 'pa-row-between');
+  projHead.appendChild(el('span', 'pa-section-title', '💭 此时内心想法与接下来行为表现'));
+  const projSourceBadge = el('span', 'pa-badge pa-badge-ok', '结合数值推演');
+  projHead.appendChild(projSourceBadge);
+  const projMetricsLine = el('div', 'pa-muted', '');
+
+  const lblThought = el('div', 'pa-section-title', '💭 此时人物内心想法（可手动修改）');
+  const txtInnerThought = /** @type {HTMLTextAreaElement} */ (el('textarea', 'pa-textarea'));
+  txtInnerThought.rows = 3;
+  txtInnerThought.placeholder = '每轮填表或微调数值后自动生成，也可直接手动改写…';
+
+  const lblNextBeh = el('div', 'pa-section-title', '🎬 接下来行为表现（可手动修改）');
+  const txtNextBehavior = /** @type {HTMLTextAreaElement} */ (el('textarea', 'pa-textarea'));
+  txtNextBehavior.rows = 3;
+  txtNextBehavior.placeholder = '结合当前情绪张力与防御机制推演接下来的语气、动作与回应策略…';
+
+  const saveManualProjection = () => {
+    mutateSelected(
+      (d) => {
+        d.liveProjection = {
+          innerThought: txtInnerThought.value.trim().slice(0, 320),
+          nextBehavior: txtNextBehavior.value.trim().slice(0, 320),
+          updatedAt: Date.now(),
+          source: 'manual',
+          manualOverride: true,
+        };
+      },
+      false,
+      { refreshProjection: false },
+    );
+  };
+  txtInnerThought.addEventListener('change', saveManualProjection);
+  txtNextBehavior.addEventListener('change', saveManualProjection);
+
+  const projBtns = el('div', 'pa-btn-grid');
+  const btnResynthProj = /** @type {HTMLButtonElement} */ (el('button', 'pa-btn', '🔄 按当前数值重新推演'));
+  btnResynthProj.type = 'button';
+  const btnApplyProjNow = /** @type {HTMLButtonElement} */ (el('button', 'pa-btn pa-btn-primary', '⚡ 保存并生效到下一句'));
+  btnApplyProjNow.type = 'button';
+  bindMobileSafeTap(btnResynthProj, () => {
+    if (!draftProfile) return;
+    const synth = synthesizeLiveProjection(draftProfile);
+    mutateSelected(
+      (d) => {
+        d.liveProjection = {
+          innerThought: synth.innerThought,
+          nextBehavior: synth.nextBehavior,
+          updatedAt: Date.now(),
+          source: 'local',
+          manualOverride: false,
+        };
+      },
+      false,
+      { refreshProjection: false },
+    );
+    showToast('已按当前五层数值重新推演内心想法与后续表现', 'ok');
+  });
+  bindMobileSafeTap(btnApplyProjNow, async () => {
+    if (!selectedCharKey) return;
+    saveManualProjection();
+    await controller.applyManualInjectionNow(selectedCharKey);
+    showToast('已保存内心想法与行为表现并写入下一句指令', 'ok');
+    await refreshPhone();
+  });
+  projBtns.appendChild(btnResynthProj);
+  projBtns.appendChild(btnApplyProjNow);
+
+  projCard.appendChild(projHead);
+  projCard.appendChild(projMetricsLine);
+  projCard.appendChild(lblThought);
+  projCard.appendChild(txtInnerThought);
+  projCard.appendChild(lblNextBeh);
+  projCard.appendChild(txtNextBehavior);
+  projCard.appendChild(projBtns);
+  projCard.appendChild(
+    el('div', 'pa-muted', '说明：每轮对话演化或手动调整上方滑块数值后会自动更新；你手动改写后的内容会直接随下一条消息发出并影响回复。'),
+  );
+  detailTabs.projection.body.appendChild(projCard);
 
   // ==================== 3. 独立「⚙️ 设置与 API」页（世界书索引 + API + 系统开关） ====================
   const worldCard = el('div', 'pa-card');
@@ -1463,6 +1614,28 @@ export function mountFloatingModal(controller) {
         item.appendChild(el('div', 'pa-muted', s.coreBeliefText));
         schemaListBox.appendChild(item);
       }
+    }
+
+    const ic = p.immutableCore || { summary: '', locked: false };
+    if (document.activeElement !== txtImmutableCore) txtImmutableCore.value = ic.summary || '';
+    coreLockBadge.className = `pa-badge ${ic.locked ? 'pa-badge-warn' : ''}`;
+    coreLockBadge.textContent = ic.locked ? '🔒 已确定 · AI 不可改' : '🔓 待确认';
+    btnConfirmCore.textContent = ic.locked
+      ? '💾 保存手动修改（AI 仍不可修改此栏）'
+      : '🔒 确定性格底色（确认后 AI 永不再修改）';
+
+    const stNow = p.layer3_adaptations.state;
+    const proj = p.liveProjection || {};
+    const synthFallback = synthesizeLiveProjection(p);
+    projMetricsLine.textContent = `当前数值：效价 ${fmtScore(stNow.valence)} · 唤醒 ${fmtScore(stNow.arousal)} · 精力 ${fmtScore(stNow.energy)} · 张力 ${fmtScore(stNow.tension)} ｜ ${synthFallback.summaryBadge}`;
+    projSourceBadge.className = `pa-badge ${proj.source === 'manual' ? 'pa-badge-warn' : 'pa-badge-ok'}`;
+    projSourceBadge.textContent =
+      proj.source === 'manual' ? '已手动改写' : proj.source === 'ai' ? 'AI 结合数值生成' : '数值实时推演';
+    if (document.activeElement !== txtInnerThought) {
+      txtInnerThought.value = proj.innerThought || synthFallback.innerThought;
+    }
+    if (document.activeElement !== txtNextBehavior) {
+      txtNextBehavior.value = proj.nextBehavior || synthFallback.nextBehavior;
     }
 
     selTone.value = p.layer4_narrative.sequenceTone;

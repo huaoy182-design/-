@@ -17,16 +17,18 @@ import {
 } from './core/schema.js';
 import { stepPsycheTurn } from './core/adaptationEngine.js';
 import { recomputeLotsDiscrepancies } from './core/narrativeLots.js';
-import { buildDirectorPrompt } from './core/directorBuilder.js';
+import { buildDirectorPrompt, synthesizeLiveProjection } from './core/directorBuilder.js';
 import {
   applyFiveLayerBootstrap,
   buildFiveLayerBootstrapPrompt,
   buildNewCharacterDiscoveryPrompt,
   buildTurnEvaluationPrompt,
+  cleanExtractedCharacterName,
   detectPresentCharacters,
   discoverLocalNewCharacters,
   estimateLocalTurnEvent,
   extractLocalFiveLayerBootstrap,
+  isLikelyNonPersonName,
   safeParseJson,
 } from './core/aiExtractor.js';
 import {
@@ -250,6 +252,16 @@ export async function bootstrapCharacter(characterKeyOverride = null, force = fa
     }
 
     const merged = applyFiveLayerBootstrap(profile, payload, { now: nowMs, source });
+    if (!merged.liveProjection?.manualOverride) {
+      const proj = synthesizeLiveProjection(merged);
+      merged.liveProjection = {
+        innerThought: proj.innerThought,
+        nextBehavior: proj.nextBehavior,
+        updatedAt: nowMs,
+        source: 'local',
+        manualOverride: false,
+      };
+    }
     const saved = await saveCharacterProfile(targetKey, merged, chatKey);
     syncLiveInjectionIfActive(saved);
     runtime.lastError = null;
@@ -471,13 +483,18 @@ export async function runPostTurnEvaluation() {
           const parsed = safeParseJson(discRes.content);
           if (parsed.ok && isPlainObject(parsed.data) && Array.isArray(parsed.data.newCharacters)) {
             discovered = parsed.data.newCharacters
-              .filter((c) => isPlainObject(c) && typeof c.name === 'string' && c.name.trim().length >= 1)
+              .filter((c) => isPlainObject(c) && typeof c.name === 'string')
               .map((c) => ({
-                name: c.name.trim(),
-                aliases: Array.isArray(c.aliases) ? c.aliases.filter((a) => typeof a === 'string') : [],
+                name: cleanExtractedCharacterName(c.name),
+                aliases: Array.isArray(c.aliases)
+                  ? c.aliases
+                      .filter((a) => typeof a === 'string')
+                      .map((a) => cleanExtractedCharacterName(a))
+                      .filter((a) => a && !isLikelyNonPersonName(a))
+                  : [],
                 dialogueExcerpt: typeof c.dialogueExcerpt === 'string' ? c.dialogueExcerpt.trim() : '',
               }))
-              .filter((c) => isCandidateEvidencedInDialogue(c, recentMessages));
+              .filter((c) => !isLikelyNonPersonName(c.name) && isCandidateEvidencedInDialogue(c, recentMessages));
           }
         }
       }
@@ -581,6 +598,8 @@ export async function runPostTurnEvaluation() {
             cues: Array.isArray(item.cues) ? item.cues : [],
             summary: typeof item.summary === 'string' ? item.summary : '',
             lotsRecords: Array.isArray(item.lotsRecords) ? item.lotsRecords : [],
+            innerThought: typeof item.innerThought === 'string' ? item.innerThought.trim() : '',
+            nextBehavior: typeof item.nextBehavior === 'string' ? item.nextBehavior.trim() : '',
             source: 'ai',
           });
         }
@@ -602,7 +621,16 @@ export async function runPostTurnEvaluation() {
       }
 
       const stepRes = stepPsycheTurn(prof, ev, { now: nowMs, source: ev.source });
-      const saved = await saveCharacterProfile(prof.characterKey, stepRes.profile, capturedChatKey);
+      const nextProf = stepRes.profile;
+      const synth = synthesizeLiveProjection(nextProf, { lastStepReport: stepRes.report });
+      nextProf.liveProjection = {
+        innerThought: ev.innerThought || synth.innerThought,
+        nextBehavior: ev.nextBehavior || synth.nextBehavior,
+        updatedAt: nowMs,
+        source: ev.innerThought || ev.nextBehavior ? 'ai' : 'local',
+        manualOverride: false,
+      };
+      const saved = await saveCharacterProfile(prof.characterKey, nextProf, capturedChatKey);
       syncLiveInjectionIfActive(saved);
       names.push(saved.characterName);
     }
@@ -629,6 +657,16 @@ export async function updateCharacterFromUI(characterKey, mutator, options = {})
     const res = await mutator(draft);
     const target = normalizeCharacterProfile(isPlainObject(res) ? res : draft, { chatKey });
     target.lots.discrepancies = recomputeLotsDiscrepancies(target.lots.records);
+    if (options.refreshProjection === true) {
+      const synth = synthesizeLiveProjection(target);
+      target.liveProjection = {
+        innerThought: synth.innerThought,
+        nextBehavior: synth.nextBehavior,
+        updatedAt: Date.now(),
+        source: 'local',
+        manualOverride: false,
+      };
+    }
     target.meta.updatedAt = Date.now();
     const saved = await saveCharacterProfile(key, target, chatKey);
     syncLiveInjectionIfActive(saved);
@@ -637,6 +675,21 @@ export async function updateCharacterFromUI(characterKey, mutator, options = {})
     }
     notifyListeners();
     return saved;
+  });
+}
+
+/**
+ * 确定并永久锁定「不可更改的性格底色」（此后 AI 与世界书重读均不可再修改此栏目；用户仍可手动编辑）。
+ */
+export async function confirmImmutableCore(characterKey, summaryText) {
+  return updateCharacterFromUI(characterKey, (draft) => {
+    draft.immutableCore = {
+      summary: typeof summaryText === 'string' ? summaryText.trim().slice(0, 240) : draft.immutableCore.summary,
+      locked: true,
+      lockedAt: Date.now(),
+    };
+    runtime.statusMessage = `🔒 已确定「${draft.characterName}」的性格底色（此后 AI 不可再修改）`;
+    return draft;
   });
 }
 
@@ -726,6 +779,7 @@ export const psycheAtlasController = Object.freeze({
   bootstrapCharacter,
   runPostTurnEvaluation,
   updateCharacterFromUI,
+  confirmImmutableCore,
   toggleCharacterManualLock,
   togglePathLock,
   unlockAllLocks,
