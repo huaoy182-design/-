@@ -41,6 +41,7 @@ import {
   estimateLocalTurnEvent,
   extractLocalCasualMemory,
   extractLocalFiveLayerBootstrap,
+  mergeSocialNetworkUpdates,
   extractStoryProse,
   hasActivePresenceInProse,
   isLikelyNonPersonName,
@@ -83,7 +84,7 @@ import {
 import { forceOpenAndResetModal, mountFloatingModal, resetFloatingOrbPosition } from './ui/floatingModal.js';
 import { mountSettingsDrawer } from './ui/settingsDrawer.js';
 
-const UI_VERSION = '1.9.3';
+const UI_VERSION = '2.0.0';
 
 const runtime = {
   initialized: false,
@@ -275,7 +276,7 @@ export async function bootstrapCharacter(characterKeyOverride = null, force = fa
 
     // 本地离线提取器绝不读取关联他人词条，只从 primaryLore 提取本人特征
     if (!payload && primaryLore) {
-      payload = extractLocalFiveLayerBootstrap(profile.characterName || lore.characterName, primaryLore);
+      payload = extractLocalFiveLayerBootstrap(profile.characterName || lore.characterName, primaryLore, relatedLore);
       source = 'local';
     }
 
@@ -771,7 +772,7 @@ export async function runPostTurnEvaluation() {
           }
         }
         if (!payload && primaryLore) {
-          payload = extractLocalFiveLayerBootstrap(cand.name, primaryLore);
+          payload = extractLocalFiveLayerBootstrap(cand.name, primaryLore, relatedLore);
           source = 'local';
         }
         if (payload) {
@@ -837,6 +838,7 @@ export async function runPostTurnEvaluation() {
             adaptationDrift: isPlainObject(item.adaptationDrift) ? item.adaptationDrift : null,
             rapportDelta: isPlainObject(item.rapportDelta) ? item.rapportDelta : null,
             longTermDelta: isPlainObject(item.longTermDelta) ? item.longTermDelta : null,
+            socialNetworkDelta: Array.isArray(item.socialNetworkDelta) ? item.socialNetworkDelta : [],
             summary: typeof item.summary === 'string' ? item.summary : '',
             lotsRecords: Array.isArray(item.lotsRecords) ? item.lotsRecords : [],
             innerThought: typeof item.innerThought === 'string' ? item.innerThought.trim() : '',
@@ -901,6 +903,16 @@ export async function runPostTurnEvaluation() {
 
       const stepRes = stepPsycheTurn(prof, ev, { now: nowMs, source: ev.source });
       const nextProf = stepRes.profile;
+      if (Array.isArray(ev.socialNetworkDelta) && ev.socialNetworkDelta.length > 0) {
+        nextProf.layer5_ecology5p = {
+          ...nextProf.layer5_ecology5p,
+          socialNetwork: mergeSocialNetworkUpdates(
+            nextProf.layer5_ecology5p?.socialNetwork || [],
+            ev.socialNetworkDelta,
+            { now: nowMs, source: 'chat', selfName: nextProf.characterName },
+          ),
+        };
+      }
       const synth = synthesizeLiveProjection(nextProf, { lastStepReport: stepRes.report });
       const tagThought = pIdx === 0 && parsedTag.found ? parsedTag.thought : '';
       nextProf.liveProjection = {

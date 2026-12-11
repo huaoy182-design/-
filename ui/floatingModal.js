@@ -22,6 +22,8 @@ import {
   NARRATIVE_TONES,
   SDT_KEYS,
   SDT_SPECS,
+  SOCIAL_RELATION_TYPES,
+  SOCIAL_RELATION_TYPE_KEYS,
   TEMPERAMENT_KEYS,
   TEMPERAMENT_SPECS,
   VAILLANT_LEVELS,
@@ -1150,6 +1152,92 @@ export function mountFloatingModal(controller) {
   for (const x of [fMicro, fMacro, fPresenting, fPredisp, fPrecip, fPerpet, fProtect]) eco5pCard.appendChild(x.f);
   detailTabs.narr5p.body.appendChild(eco5pCard);
 
+  // --- 第 5 层扩展：微系统社会关系网络（SVG 放射图谱 + 关系列表 + 手动添加）---
+  const socialNetCard = el('div', 'pa-card');
+  const socialNetHead = el('div', 'pa-row-between');
+  socialNetHead.appendChild(el('span', 'pa-section-title', '🕸️ 微系统社会关系网络'));
+  const socialNetCountBadge = el('span', 'pa-badge', '0 节点');
+  socialNetHead.appendChild(socialNetCountBadge);
+  socialNetCard.appendChild(socialNetHead);
+  socialNetCard.appendChild(
+    el('div', 'pa-muted', '自动从世界书与对话中梳理人物社会网络（绿线=亲密支持、红虚线=高压冲突、紫线=一般关系；点击已入库人物节点可直接跳转）。'),
+  );
+  const socialGraphBox = el('div', 'pa-social-graph');
+  socialNetCard.appendChild(socialGraphBox);
+  const socialListBox = el('div', 'pa-stack');
+  socialNetCard.appendChild(socialListBox);
+
+  const socialAddWrap = el('div', 'pa-item-card');
+  socialAddWrap.appendChild(el('div', 'pa-label', '手动添加关系节点'));
+  const inpRelTarget = /** @type {HTMLInputElement} */ (el('input', 'pa-input'));
+  inpRelTarget.placeholder = '关联人物姓名（如：林夫人 / 陆梦）';
+  const selRelType = /** @type {HTMLSelectElement} */ (el('select', 'pa-select'));
+  for (const k of SOCIAL_RELATION_TYPE_KEYS) {
+    const o = document.createElement('option');
+    o.value = k;
+    o.textContent = SOCIAL_RELATION_TYPES[k];
+    selRelType.appendChild(o);
+  }
+  const inpRelRole = /** @type {HTMLInputElement} */ (el('input', 'pa-input'));
+  inpRelRole.placeholder = '具体关系标签（如：母亲 / 师父 / 闺蜜 / 情敌）';
+  const relNumRow = el('div', 'pa-row');
+  const inpRelClose = /** @type {HTMLInputElement} */ (el('input', 'pa-input'));
+  inpRelClose.type = 'number';
+  inpRelClose.min = '0';
+  inpRelClose.max = '100';
+  inpRelClose.value = '65';
+  inpRelClose.placeholder = '亲近 0-100';
+  const inpRelTension = /** @type {HTMLInputElement} */ (el('input', 'pa-input'));
+  inpRelTension.type = 'number';
+  inpRelTension.min = '0';
+  inpRelTension.max = '100';
+  inpRelTension.value = '25';
+  inpRelTension.placeholder = '张力 0-100';
+  relNumRow.appendChild(inpRelClose);
+  relNumRow.appendChild(inpRelTension);
+  const inpRelAtt = /** @type {HTMLInputElement} */ (el('input', 'pa-input'));
+  inpRelAtt.placeholder = '对 TA 的态度与相处特点（如：敬重中带着压抑）';
+  const btnAddSocial = /** @type {HTMLButtonElement} */ (el('button', 'pa-btn pa-btn-primary pa-btn-full', '+ 添加关系节点'));
+  btnAddSocial.type = 'button';
+  bindMobileSafeTap(btnAddSocial, () => {
+    const tName = inpRelTarget.value.trim();
+    if (!tName) {
+      showToast('请输入关联人物姓名', 'err');
+      return;
+    }
+    const rType = selRelType.value || 'other';
+    const rRole = inpRelRole.value.trim() || SOCIAL_RELATION_TYPES[rType] || '关联人物';
+    const closeness = clamp(Number(inpRelClose.value), 0, 100, 60);
+    const tension = clamp(Number(inpRelTension.value), 0, 100, 20);
+    const attitude = inpRelAtt.value.trim();
+    mutateSelected((d) => {
+      const prev = Array.isArray(d.layer5_ecology5p.socialNetwork) ? d.layer5_ecology5p.socialNetwork : [];
+      const filtered = prev.filter((x) => x.targetName.toLowerCase() !== tName.toLowerCase());
+      filtered.push({
+        id: createId('rel'),
+        targetName: tName,
+        relationType: rType,
+        roleLabel: rRole,
+        closeness,
+        tension,
+        powerBalance: 0,
+        attitude,
+        source: 'manual',
+        updatedAt: Date.now(),
+      });
+      d.layer5_ecology5p.socialNetwork = filtered;
+    }, false);
+    inpRelTarget.value = '';
+    inpRelRole.value = '';
+    inpRelAtt.value = '';
+    showToast(`已添加关系节点：${tName}`, 'ok');
+  });
+  for (const x of [inpRelTarget, selRelType, inpRelRole, relNumRow, inpRelAtt, btnAddSocial]) {
+    socialAddWrap.appendChild(x);
+  }
+  socialNetCard.appendChild(socialAddWrap);
+  detailTabs.narr5p.body.appendChild(socialNetCard);
+
   // --- 详情页 Tab 5：LOTS 互证 ---
   const discCard = el('div', 'pa-card');
   discCard.appendChild(el('div', 'pa-section-title', '自他认知偏差（D = S − O）'));
@@ -2050,6 +2138,178 @@ export function mountFloatingModal(controller) {
     if (document.activeElement !== fPrecip.inp) fPrecip.inp.value = (p.layer5_ecology5p.fiveP.precipitating || []).join(', ');
     if (document.activeElement !== fPerpet.inp) fPerpet.inp.value = (p.layer5_ecology5p.fiveP.perpetuating || []).join(', ');
     if (document.activeElement !== fProtect.inp) fProtect.inp.value = (p.layer5_ecology5p.fiveP.protective || []).join(', ');
+
+    // 渲染微系统社会关系网络（SVG 放射图谱 + 交互卡片列表）
+    const socialList = Array.isArray(p.layer5_ecology5p?.socialNetwork) ? p.layer5_ecology5p.socialNetwork : [];
+    socialNetCountBadge.textContent = `${socialList.length} 节点`;
+    clear(socialGraphBox);
+    clear(socialListBox);
+
+    if (socialList.length === 0) {
+      socialGraphBox.appendChild(el('div', 'pa-muted', '暂无结构化社会网络节点。点击上方「对比世界书重新完善」或手动添加关系即可生成关系图谱。'));
+    } else {
+      const SVG_NS = 'http://www.w3.org/2000/svg';
+      const svg = document.createElementNS(SVG_NS, 'svg');
+      svg.setAttribute('viewBox', '0 0 320 220');
+      svg.setAttribute('class', 'pa-social-svg');
+      const cx = 160;
+      const cy = 110;
+      const shown = socialList.slice(0, 10);
+      const radiusX = 112;
+      const radiusY = 76;
+
+      shown.forEach((rel, idx) => {
+        const angle = (Math.PI * 2 * idx) / shown.length - Math.PI / 2;
+        const nx = cx + Math.cos(angle) * radiusX;
+        const ny = cy + Math.sin(angle) * radiusY;
+
+        const isTense = rel.tension >= 60;
+        const isWarm = !isTense && rel.closeness >= 70;
+        const stroke = isTense
+          ? '#f43f5e'
+          : rel.relationType === 'romantic'
+            ? '#f472b6'
+            : isWarm
+              ? '#34d399'
+              : '#818cf8';
+        const line = document.createElementNS(SVG_NS, 'line');
+        line.setAttribute('x1', String(cx));
+        line.setAttribute('y1', String(cy));
+        line.setAttribute('x2', String(Math.round(nx)));
+        line.setAttribute('y2', String(Math.round(ny)));
+        line.setAttribute('stroke', stroke);
+        line.setAttribute('stroke-width', String(Math.max(1.4, (rel.closeness / 100) * 3.4)));
+        line.setAttribute('stroke-opacity', '0.82');
+        if (isTense) line.setAttribute('stroke-dasharray', '4 3');
+        svg.appendChild(line);
+
+        // 边标签（身份关系）
+        const mx = (cx + nx) / 2;
+        const my = (cy + ny) / 2;
+        if (rel.roleLabel) {
+          const edgeLbl = document.createElementNS(SVG_NS, 'text');
+          edgeLbl.setAttribute('x', String(Math.round(mx)));
+          edgeLbl.setAttribute('y', String(Math.round(my - 3)));
+          edgeLbl.setAttribute('text-anchor', 'middle');
+          edgeLbl.setAttribute('font-size', '9');
+          edgeLbl.setAttribute('fill', '#cbd5e1');
+          edgeLbl.textContent = rel.roleLabel.slice(0, 6);
+          svg.appendChild(edgeLbl);
+        }
+
+        // 查找该关联人物是否已在当前聊天建档
+        const linkedProf = profiles.find(
+          (cand) => cand.characterName.toLowerCase() === rel.targetName.toLowerCase(),
+        );
+
+        const g = document.createElementNS(SVG_NS, 'g');
+        if (linkedProf) {
+          g.style.cursor = 'pointer';
+          g.addEventListener('click', () => {
+            openDetail(linkedProf.characterKey);
+          });
+        }
+        const circle = document.createElementNS(SVG_NS, 'circle');
+        circle.setAttribute('cx', String(Math.round(nx)));
+        circle.setAttribute('cy', String(Math.round(ny)));
+        circle.setAttribute('r', linkedProf ? '18' : '15');
+        circle.setAttribute('fill', linkedProf ? 'rgba(99, 102, 241, 0.35)' : 'rgba(30, 41, 59, 0.92)');
+        circle.setAttribute('stroke', stroke);
+        circle.setAttribute('stroke-width', linkedProf ? '2' : '1.4');
+        g.appendChild(circle);
+
+        const lbl = document.createElementNS(SVG_NS, 'text');
+        lbl.setAttribute('x', String(Math.round(nx)));
+        lbl.setAttribute('y', String(Math.round(ny + 3)));
+        lbl.setAttribute('text-anchor', 'middle');
+        lbl.setAttribute('font-size', '9.5');
+        lbl.setAttribute('font-weight', '600');
+        lbl.setAttribute('fill', '#f8fafc');
+        lbl.textContent = rel.targetName.slice(0, 4);
+        g.appendChild(lbl);
+        svg.appendChild(g);
+      });
+
+      // 中心本人节点
+      const centerCircle = document.createElementNS(SVG_NS, 'circle');
+      centerCircle.setAttribute('cx', String(cx));
+      centerCircle.setAttribute('cy', String(cy));
+      centerCircle.setAttribute('r', '23');
+      centerCircle.setAttribute('fill', '#4f46e5');
+      centerCircle.setAttribute('stroke', '#e0e7ff');
+      centerCircle.setAttribute('stroke-width', '2');
+      svg.appendChild(centerCircle);
+
+      const centerLbl = document.createElementNS(SVG_NS, 'text');
+      centerLbl.setAttribute('x', String(cx));
+      centerLbl.setAttribute('y', String(cy + 4));
+      centerLbl.setAttribute('text-anchor', 'middle');
+      centerLbl.setAttribute('font-size', '11');
+      centerLbl.setAttribute('font-weight', '700');
+      centerLbl.setAttribute('fill', '#ffffff');
+      centerLbl.textContent = (p.characterName || '本人').slice(0, 4);
+      svg.appendChild(centerLbl);
+
+      socialGraphBox.appendChild(svg);
+
+      // 渲染关系详情卡片列表
+      for (const rel of socialList) {
+        const card = el('div', 'pa-item-card');
+        const top = el('div', 'pa-row-between');
+        const left = el('div', 'pa-row');
+        const titleTxt = rel.roleLabel ? `${rel.targetName} · ${rel.roleLabel}` : rel.targetName;
+        left.appendChild(el('strong', '', titleTxt));
+        left.appendChild(el('span', 'pa-badge', SOCIAL_RELATION_TYPES[rel.relationType] || '其他'));
+        top.appendChild(left);
+
+        const right = el('div', 'pa-row');
+        const linkedProf = profiles.find(
+          (cand) => cand.characterName.toLowerCase() === rel.targetName.toLowerCase(),
+        );
+        if (linkedProf) {
+          const btnJump = /** @type {HTMLButtonElement} */ (el('button', 'pa-btn pa-btn-primary', '查看 →'));
+          btnJump.type = 'button';
+          btnJump.style.minHeight = '26px';
+          btnJump.style.padding = '2px 8px';
+          btnJump.style.fontSize = '11px';
+          bindMobileSafeTap(btnJump, () => openDetail(linkedProf.characterKey));
+          right.appendChild(btnJump);
+        }
+        const del = /** @type {HTMLButtonElement} */ (el('button', 'pa-btn pa-btn-danger', '删'));
+        del.type = 'button';
+        del.style.minHeight = '26px';
+        del.style.padding = '2px 8px';
+        del.style.fontSize = '11px';
+        bindMobileSafeTap(del, () =>
+          mutateSelected((d) => {
+            d.layer5_ecology5p.socialNetwork = (d.layer5_ecology5p.socialNetwork || []).filter(
+              (x) => x.targetName.toLowerCase() !== rel.targetName.toLowerCase(),
+            );
+          }, false),
+        );
+        right.appendChild(del);
+        top.appendChild(right);
+        card.appendChild(top);
+
+        const pwrText =
+          rel.powerBalance <= -35
+            ? '对方强势'
+            : rel.powerBalance >= 35
+              ? '我方主导'
+              : '权力均衡';
+        card.appendChild(
+          el(
+            'div',
+            'pa-muted',
+            `亲近 ${Math.round(rel.closeness)} · 张力 ${Math.round(rel.tension)} · ${pwrText}`,
+          ),
+        );
+        if (rel.attitude) {
+          card.appendChild(el('div', 'pa-muted', `态度：${rel.attitude}`));
+        }
+        socialListBox.appendChild(card);
+      }
+    }
 
     clear(discListBox);
     const discs = p.lots.discrepancies || [];

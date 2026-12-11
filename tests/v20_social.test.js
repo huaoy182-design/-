@@ -1,0 +1,88 @@
+import { describe, expect, it } from 'vitest';
+import { createDefaultCharacterProfile, normalizeEcology5P } from '../core/schema.js';
+import {
+  applyFiveLayerBootstrap,
+  buildFiveLayerBootstrapPrompt,
+  extractLocalFiveLayerBootstrap,
+  mergeSocialNetworkUpdates,
+} from '../core/aiExtractor.js';
+import { buildDirectorPrompt } from '../core/directorBuilder.js';
+
+describe('v2.0.0 微系统社会关系网络（Social Network）验收', () => {
+  it('1. normalizeEcology5P 正确归一化、裁剪并按人物名去重 socialNetwork', () => {
+    const eco = normalizeEcology5P({
+      socialNetwork: [
+        { targetName: '林夫人', relationType: 'family', roleLabel: '母亲', closeness: 120, tension: -10, powerBalance: -150, attitude: '严厉但护短' },
+        { targetName: '林夫人', relationType: 'family', roleLabel: '母亲', closeness: 75, tension: 42, powerBalance: -40, attitude: '敬重中带着压抑' },
+        { targetName: '陆梦', relationType: 'invalid_type', roleLabel: '闺蜜', closeness: 88, tension: 10 },
+      ],
+    });
+    expect(eco.socialNetwork.length).toBe(2);
+    const mom = eco.socialNetwork.find((r) => r.targetName === '林夫人');
+    expect(mom.closeness).toBe(75);
+    expect(mom.tension).toBe(42);
+    expect(mom.powerBalance).toBe(-40);
+    const friend = eco.socialNetwork.find((r) => r.targetName === '陆梦');
+    expect(friend.relationType).toBe('other');
+  });
+
+  it('2. 本地离线抽取能从主设定与关联词条中梳理出结构化社会网络', () => {
+    const primary = '苏灿灿自幼由母亲林夫人严厉管教，内心对她既敬重又畏惧；平时只和闺蜜陆梦最要好，彼此十分信任。';
+    const related = '情敌沈婉清经常在宗门大比上与苏灿灿产生冲突与矛盾。';
+    const boot = extractLocalFiveLayerBootstrap('苏灿灿', primary, related);
+    const net = boot.layer5_ecology5p.socialNetwork;
+    const names = net.map((r) => r.targetName);
+    expect(names).toContain('林夫人');
+    expect(names).toContain('陆梦');
+    expect(names).toContain('沈婉清');
+    const rival = net.find((r) => r.targetName === '沈婉清');
+    expect(rival.relationType).toBe('rival');
+    expect(rival.tension).toBeGreaterThanOrEqual(75);
+  });
+
+  it('3. mergeSocialNetworkUpdates 支持每轮动态演化，同时保护 manual 手动节点的身份与态度', () => {
+    const existing = [
+      { targetName: '林夫人', relationType: 'family', roleLabel: '母亲', closeness: 70, tension: 35, powerBalance: -30, attitude: '用户手写备注', source: 'manual' },
+      { targetName: '陆梦', relationType: 'friend', roleLabel: '闺蜜', closeness: 80, tension: 15, powerBalance: 0, attitude: '无话不谈', source: 'lore' },
+    ];
+    const merged = mergeSocialNetworkUpdates(existing, [
+      { targetName: '林夫人', relationType: 'rival', roleLabel: '篡改测试', closenessDelta: -8, tensionDelta: 10, attitude: 'AI试图覆盖' },
+      { targetName: '陆梦', closenessDelta: 6, tensionDelta: -5, attitude: '刚一起化解了误会，更亲密了' },
+      { targetName: '玄冥', relationType: 'mentor', roleLabel: '师尊', closeness: 60, tension: 40, attitude: '敬畏有加' },
+    ], { now: 12345, source: 'chat', selfName: '苏灿灿' });
+
+    const mom = merged.find((r) => r.targetName === '林夫人');
+    expect(mom.roleLabel).toBe('母亲');
+    expect(mom.attitude).toBe('用户手写备注');
+    expect(mom.closeness).toBe(62);
+    expect(mom.tension).toBe(45);
+
+    const friend = merged.find((r) => r.targetName === '陆梦');
+    expect(friend.closeness).toBe(86);
+    expect(friend.tension).toBe(10);
+    expect(friend.attitude).toContain('更亲密');
+
+    const mentor = merged.find((r) => r.targetName === '玄冥');
+    expect(mentor.relationType).toBe('mentor');
+  });
+
+  it('4. Bootstrap Prompt 与 Director Prompt 完整纳入社会关系网并优先呈现当前提及的人物', () => {
+    const promptMsgs = buildFiveLayerBootstrapPrompt('苏灿灿', '主设定', '关联设定');
+    expect(promptMsgs[0].content).toContain('socialNetwork');
+    expect(promptMsgs[0].content).toContain('社会关系网络');
+
+    const base = createDefaultCharacterProfile('s', '苏灿灿');
+    const p = applyFiveLayerBootstrap(base, {
+      layer5_ecology5p: {
+        socialNetwork: [
+          { targetName: '林夫人', relationType: 'family', roleLabel: '母亲', closeness: 72, tension: 48, powerBalance: -45, attitude: '敬重又压抑' },
+          { targetName: '陆梦', relationType: 'friend', roleLabel: '闺蜜', closeness: 88, tension: 10, powerBalance: 0, attitude: '毫无防备' },
+        ],
+      },
+    });
+    const out = buildDirectorPrompt(p, { maxChars: 1600, recentText: '听说林夫人今晚要来检查功课' });
+    expect(out).toContain('微系统社会关系网');
+    expect(out).toContain('母亲·林夫人');
+    expect(out).toContain('对方强势');
+  });
+});

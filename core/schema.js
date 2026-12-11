@@ -214,6 +214,19 @@ export const NARRATIVE_THEMES = Object.freeze({
   unencoded: '尚未编码',
 });
 
+/** 第 5 层微系统：社会关系网络类型枚举 */
+export const SOCIAL_RELATION_TYPES = Object.freeze({
+  family: '家人/亲属',
+  romantic: '恋人/暧昧',
+  friend: '朋友/闺蜜',
+  mentor: '师徒/前辈',
+  rival: '对手/情敌',
+  authority: '权威/上下级',
+  ally: '同伴/盟友',
+  other: '其他关系',
+});
+export const SOCIAL_RELATION_TYPE_KEYS = Object.freeze(Object.keys(SOCIAL_RELATION_TYPES));
+
 /** LOTS 四类数据源 */
 export const LOTS_SOURCES = Object.freeze({
   L: 'L-data（客观生活记录/行为轨迹）',
@@ -488,6 +501,46 @@ export function normalizeNarrative(raw) {
 }
 
 /** @param {unknown} raw */
+export function normalizeSocialRelation(raw) {
+  const src = isPlainObject(raw) ? raw : {};
+  const targetName = typeof src.targetName === 'string' ? src.targetName.trim().slice(0, 32) : '';
+  if (!targetName) return null;
+  const relType =
+    typeof src.relationType === 'string' && SOCIAL_RELATION_TYPE_KEYS.includes(src.relationType)
+      ? src.relationType
+      : 'other';
+  const validSources = new Set(['lore', 'chat', 'manual']);
+  return {
+    id: typeof src.id === 'string' && src.id.trim() ? src.id.trim() : createId('rel'),
+    targetName,
+    relationType: relType,
+    roleLabel: typeof src.roleLabel === 'string' ? src.roleLabel.trim().slice(0, 24) : '',
+    closeness: round1(clamp(src.closeness, 0, 100, 50)),
+    tension: round1(clamp(src.tension, 0, 100, 20)),
+    powerBalance: round1(clamp(src.powerBalance, -100, 100, 0)),
+    attitude: typeof src.attitude === 'string' ? src.attitude.trim().slice(0, 120) : '',
+    source: validSources.has(src.source) ? src.source : 'lore',
+    updatedAt:
+      typeof src.updatedAt === 'number' && Number.isFinite(src.updatedAt) && src.updatedAt > 0
+        ? Math.floor(src.updatedAt)
+        : 0,
+  };
+}
+
+/** @param {unknown} raw */
+export function normalizeSocialNetwork(raw) {
+  if (!Array.isArray(raw)) return [];
+  const seen = new Map();
+  for (const item of raw) {
+    const norm = normalizeSocialRelation(item);
+    if (!norm) continue;
+    const key = norm.targetName.toLowerCase();
+    seen.set(key, norm);
+  }
+  return Array.from(seen.values()).slice(-24);
+}
+
+/** @param {unknown} raw */
 export function normalizeEcology5P(raw) {
   const src = isPlainObject(raw) ? raw : {};
   const rawEco = isPlainObject(src.ecology) ? src.ecology : {};
@@ -497,12 +550,13 @@ export function normalizeEcology5P(raw) {
     sceneFriction: round1(clamp(src.sceneFriction, 0, 100, 20)),
     availableSupport: round1(clamp(src.availableSupport, 0, 100, 50)),
     ecology: {
-      microsystem: typeof rawEco.microsystem === 'string' ? rawEco.microsystem.trim().slice(0, 240) : '',
+      microsystem: typeof rawEco.microsystem === 'string' ? rawEco.microsystem.trim().slice(0, 320) : '',
       mesosystem: typeof rawEco.mesosystem === 'string' ? rawEco.mesosystem.trim().slice(0, 200) : '',
       exosystem: typeof rawEco.exosystem === 'string' ? rawEco.exosystem.trim().slice(0, 200) : '',
       macrosystem: typeof rawEco.macrosystem === 'string' ? rawEco.macrosystem.trim().slice(0, 200) : '',
       chronosystem: typeof rawEco.chronosystem === 'string' ? rawEco.chronosystem.trim().slice(0, 200) : '',
     },
+    socialNetwork: normalizeSocialNetwork(src.socialNetwork),
     fiveP: {
       presenting: typeof raw5p.presenting === 'string' ? raw5p.presenting.trim().slice(0, 240) : '',
       predisposing: normalizeStringArray(raw5p.predisposing, 8),

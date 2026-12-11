@@ -147,6 +147,30 @@ export function synthesizeLiveProjection(profile, options = {}) {
   };
 }
 
+function summarizeSocialNetwork(profile, recentText = '') {
+  const list = Array.isArray(profile?.layer5_ecology5p?.socialNetwork)
+    ? profile.layer5_ecology5p.socialNetwork
+    : [];
+  if (list.length === 0) return '';
+  const ref = String(recentText || '');
+  const ranked = list
+    .map((r) => {
+      const mentioned = ref && r.targetName && ref.includes(r.targetName) ? 100 : 0;
+      const salience = mentioned + (Number(r.closeness) || 0) * 0.6 + (Number(r.tension) || 0) * 0.7;
+      return { r, salience };
+    })
+    .sort((a, b) => b.salience - a.salience)
+    .slice(0, 4)
+    .map(({ r }) => {
+      const prefix = r.roleLabel ? `${r.roleLabel}·${r.targetName}` : r.targetName;
+      const pwr =
+        r.powerBalance <= -35 ? '/对方强势' : r.powerBalance >= 35 ? '/我方主导' : '';
+      const att = r.attitude ? `，${compact(r.attitude, 26)}` : '';
+      return `${prefix}（亲近${Math.round(r.closeness)}/张力${Math.round(r.tension)}${pwr}${att}）`;
+    });
+  return ranked.length > 0 ? `微系统社会关系网：${ranked.join('；')}。` : '';
+}
+
 function compilePrompt(profile, options, details) {
   const budget = Math.floor(clamp(options.maxChars, 0, Number.MAX_SAFE_INTEGER, 1350));
   const label = '条件反应与防御：';
@@ -194,6 +218,7 @@ function compilePrompt(profile, options, details) {
   const coping = details.copingSummary && fit(`调节与防御：${details.copingSummary}。`);
   const antiTemplate = fit(livePlan?.antiTemplateLine ? `表达自然度：${livePlan.antiTemplateLine}` : '');
   const narrative = fit(details.narrativeHint && `叙事暗线：${details.narrativeHint}。`);
+  const socialNetLine = fit(summarizeSocialNetwork(profile, options.recentText));
   const boundary = fit(`生态与表现边界：${details.boundary}。`);
   const action = coping ? `${primary}${coping.slice('调节与防御：'.length)}` : primary;
 
@@ -212,6 +237,7 @@ function compilePrompt(profile, options, details) {
     action,
     antiTemplate,
     narrative,
+    socialNetLine,
     boundary,
   ]
     .filter(Boolean)

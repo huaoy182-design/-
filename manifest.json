@@ -6,7 +6,7 @@
   "js": "boot.js",
   "css": "style.css",
   "author": "huaoy182-design",
-  "version": "1.9.3",
+  "version": "2.0.0",
   "homePage": "https://github.com/huaoy182-design/-",
   "generate_interceptor": "psycheAtlasIntercept"
 }
