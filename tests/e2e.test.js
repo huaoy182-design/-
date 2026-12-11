@@ -14,12 +14,14 @@ import { callAtlasLLM, fetchAvailableModels, testAtlasApiConnection } from '../a
 import {
   applyManualInjectionNow,
   deleteCharacterProfile,
-  enrollCurrentCharacter,
   ensureCharacterProfile,
+  getRuntimeSnapshot,
   initPsycheAtlas,
+  inspectWorldInfo,
   psycheAtlasIntercept,
   resetAtlasRuntimeForTests,
   runPostTurnEvaluation,
+  syncCurrentChat,
   toggleCharacterManualLock,
   togglePathLock,
   unlockAllLocks,
@@ -27,6 +29,7 @@ import {
   updateSettings,
   waitForAtlasQueue,
 } from '../index.js';
+import { getCurrentChatKey } from '../adapters/stBridge.js';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const ROOT_DIR = resolve(__dirname, '..');
@@ -111,7 +114,14 @@ describe('PsycheAtlas 心象图谱端到端闭环与静态架构守卫验收', (
             description: '表面冷静理智、实则依恋焦虑极高的法医。曾把一次雨夜爽约误当成彻底告别。',
             data: {
               character_book: {
-                entries: [{ comment: '林的生态与图式', content: '公开场合极度克制体面，私下却怕被抛弃。' }],
+                entries: [
+                  {
+                    uid: 1,
+                    key: ['林'],
+                    comment: '林的生态与图式',
+                    content: '林公开场合极度克制体面，私下却怕被抛弃。',
+                  },
+                ],
               },
             },
           },
@@ -191,7 +201,7 @@ describe('PsycheAtlas 心象图谱端到端闭环与静态架构守卫验收', (
               {
                 "updates": [
                   {
-                    "characterKey": "lin.png",
+                    "characterKey": "林",
                     "summary": "在同僚面前被取消约定，归属受挫并激活不信任与抛弃图式",
                     "cues": [
                       { "type": "rejection", "intensity": 0.85, "text": "当众取消约定" },
@@ -215,22 +225,22 @@ describe('PsycheAtlas 心象图谱端到端闭环与静态架构守卫验收', (
       }),
     );
 
-    // 1) 默认关闭悬浮窗，且初始加载后名录必须完全为空！
-    expect(createDefaultSettings().showFloatingHud).toBe(false);
+    // 1) 悬浮图标默认开启（明显高对比度 SVG 球），且初始加载后名录必须完全为空（绝不读取角色卡）！
+    expect(createDefaultSettings().showFloatingHud).toBe(true);
     await initPsycheAtlas();
     await waitForAtlasQueue();
-    expect(await listAllCharacters()).toHaveLength(0);
+    const chatKey = getCurrentChatKey();
+    expect(await listAllCharacters(chatKey)).toHaveLength(0);
 
-    // 2) 一键录入当前角色并读取世界书抽取五层画像
-    const enrolled = await enrollCurrentCharacter({ readWorldInfo: true });
-    expect(enrolled.ok).toBe(true);
-    const lin = await getCharacterProfile('lin.png');
+    // 2) 手动录入出场人物并仅通过世界书抽取五层画像
+    await ensureCharacterProfile('林', '林', { readWorldInfo: true });
+    const lin = await getCharacterProfile('林', { chatKey });
     expect(lin.layer1_temperament.bis).toBe(78);
     expect(lin.layer2_traits.hexaco.honestyHumility).toBe(74);
     expect(lin.layer4_narrative.sequenceTone).toBe('contamination');
 
     // 3) 写入自定义表达底色，验证记录的内容在每一次消息发出时都随 psycheAtlasIntercept 注入并影响输出
-    await updateCharacterFromUI('lin.png', (d) => {
+    await updateCharacterFromUI('林', (d) => {
       d.layer2_traits.traitExpressionNotes = '紧张时会不自觉整理袖口';
       return d;
     });
@@ -243,48 +253,50 @@ describe('PsycheAtlas 心象图谱端到端闭环与静态架构守卫验收', (
     expect(prompt1).toContain('整理袖口');
 
     // 4) 单路径锁定 tension = 42，回复落地后跑 AI 评估：tension 严格保持 42，其余未锁定字段正常演化
-    await updateCharacterFromUI('lin.png', (d) => {
+    await updateCharacterFromUI('林', (d) => {
       d.layer3_adaptations.state.tension = 42;
       return d;
     });
-    await togglePathLock('lin.png', 'state.tension', true);
+    await togglePathLock('林', 'state.tension', true);
 
     mockChat.push({ is_user: false, name: '林', mes: '没关系，那我们稍后私下再核对时间。' });
     await runPostTurnEvaluation();
 
-    const afterTurn = await getCharacterProfile('lin.png');
+    const afterTurn = await getCharacterProfile('林', { chatKey });
     expect(afterTurn.layer3_adaptations.state.tension).toBe(42);
     expect(afterTurn.layer3_adaptations.state.sdt.relatednessFrust).toBeGreaterThan(15);
 
     // 5) 整角色纯手动锁定 + 立即写入提示词 + 备份导出/导入 + 删除回空名录
-    await toggleCharacterManualLock('lin.png', true);
-    const promptManual = await applyManualInjectionNow('lin.png');
+    await toggleCharacterManualLock('林', true);
+    const promptManual = await applyManualInjectionNow('林');
     expect(promptManual).toContain('林');
-    await unlockAllLocks('lin.png');
+    await unlockAllLocks('林');
 
     await ensureCharacterProfile('苏晚', '苏晚');
     const backup = await exportAllBackup();
     clearMemoryBackend();
-    expect(await listAllCharacters()).toHaveLength(0);
+    expect(await listAllCharacters(chatKey)).toHaveLength(0);
 
     const imp = await importAllBackup(backup);
     expect(imp.ok).toBe(true);
     expect(imp.count).toBe(2);
 
-    await deleteCharacterProfile('lin.png');
+    await deleteCharacterProfile('林');
     await deleteCharacterProfile('苏晚');
-    expect(await listAllCharacters()).toHaveLength(0);
+    expect(await listAllCharacters(chatKey)).toHaveLength(0);
   });
 
-  it('3. 脱离角色卡的新人物自动识别导入 + 比对全局世界书完善五层画像并随消息注入', async () => {
+  it('3. 脱离角色卡的新人物自动识别导入 + 世界书索引诊断 + 跨聊天会话严格隔离', async () => {
     const injected = [];
     const mockChat = [];
+    let activeChatId = 'world_story_chat_A';
 
     // 模拟当前酒馆打开的是一个“世界观卡”，里面完全没有“白露”的角色卡，只有全局世界书里有“白露”条目
     globalThis.SillyTavern = {
       getContext: () => ({
         characterId: 0,
-        chatId: 'world_story_chat',
+        chatId: activeChatId,
+        getCurrentChatId: () => activeChatId,
         name2: '都市物语世界观卡',
         characters: [{ name: '都市物语世界观卡', avatar: 'world_card.png', description: '一个架空现代都市背景。' }],
         world_info: { globalSelect: ['都市人物志'] },
@@ -315,7 +327,14 @@ describe('PsycheAtlas 心象图谱端到端闭环与静态架构守卫验收', (
 
     await updateSettings(createDefaultSettings({ autoEnrollOnChat: true, api: { baseUrl: '', apiKey: '', model: '' } }));
     await initPsycheAtlas();
-    expect(await listAllCharacters()).toHaveLength(0);
+    const chatKeyA = getCurrentChatKey();
+    expect(await listAllCharacters(chatKeyA)).toHaveLength(0);
+
+    // 验证世界书索引诊断接口可观测返回书名与词条数
+    const wiReport = await inspectWorldInfo({ characterName: '白露' });
+    expect(wiReport.totalEntries).toBe(1);
+    expect(wiReport.books[0].name).toBe('都市人物志');
+    expect(wiReport.matches).toHaveLength(1);
 
     // 对话中突然出现新人物“白露”（与当前角色卡毫无关系）
     mockChat.push({ is_user: true, name: 'User', mes: '推开诊所门，我看见白露正在窗边整理病历。' });
@@ -323,10 +342,10 @@ describe('PsycheAtlas 心象图谱端到端闭环与静态架构守卫验收', (
 
     await runPostTurnEvaluation();
 
-    // 验证：自动识别并导入了独立人物“白露”，且未把世界观卡混进来，同时从全局世界书比对完善了 HEXACO 与叙事转折！
-    const all = await listAllCharacters();
-    expect(all.map((c) => c.characterName)).toContain('白露');
-    const bailu = await getCharacterProfile('白露');
+    // 验证：自动识别并导入了独立人物“白露”，绝不混入“都市物语世界观卡”，同时从全局世界书比对完善了 HEXACO 与叙事转折！
+    const allInA = await listAllCharacters(chatKeyA);
+    expect(allInA.map((c) => c.characterName)).toEqual(['白露']);
+    const bailu = await getCharacterProfile('白露', { chatKey: chatKeyA });
     expect(bailu.layer2_traits.hexaco.honestyHumility).toBeGreaterThanOrEqual(70);
     expect(bailu.layer2_traits.hexaco.agreeableness).toBeGreaterThanOrEqual(70);
     expect(bailu.layer4_narrative.nuclearScenes.length).toBeGreaterThan(0);
@@ -334,6 +353,14 @@ describe('PsycheAtlas 心象图谱端到端闭环与静态架构守卫验收', (
     // 验证下一轮发消息时，“白露”的五层记录内容自动随消息注入影响输出！
     await psycheAtlasIntercept(mockChat, 4096, () => {}, 'normal');
     expect(injected[injected.length - 1]).toContain('白露');
+
+    // 验证跨聊天隔离：切换到聊天 B 后，自动识别新会话且名录为空，绝不串出聊天 A 的人物！
+    activeChatId = 'world_story_chat_B';
+    await syncCurrentChat();
+    const chatKeyB = getCurrentChatKey();
+    expect(chatKeyB).not.toBe(chatKeyA);
+    expect(getRuntimeSnapshot().chatKey).toBe(chatKeyB);
+    expect(await listAllCharacters(chatKeyB)).toHaveLength(0);
   });
 
   it('4. 静态架构守卫：零运行时依赖、全相对 .js 导入、core 零宿主耦合、CSS 全 .pa- 命名空间', () => {

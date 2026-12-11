@@ -1,41 +1,18 @@
 /**
- * @fileoverview PsycheAtlas v1.1.0 极简酒馆扩展栏启动卡（#extensions_settings2）。
- * 保持酒馆扩展栏清爽整洁：提供「📱 打开心象小手机」主按钮与总开关/悬浮窗开关（默认关），
- * API 配置统一收拢到小手机内部的「⚙️ 设置」页面。
+ * @fileoverview PsycheAtlas v1.3.0 极简酒馆扩展栏启动卡（#extensions_settings2 / #extensions_settings）。
+ * 参照 st-yuzi-phone/modules/settings-panel.js：全部按钮与开关使用标准原生 click / change 事件，
+ * 提供「📱 打开心象小手机」、总开关、悬浮球开关与「重置悬浮图标位置」按钮。
  */
 
 import { normalizeSettings } from '../core/schema.js';
 import { getSTExtensionContainer } from '../adapters/stBridge.js';
-import { forceOpenAndResetModal, mountFloatingModal } from './floatingModal.js';
+import { forceOpenAndResetModal, mountFloatingModal, resetFloatingOrbPosition } from './floatingModal.js';
 
 function el(tag, className = '', text = '') {
   const n = document.createElement(tag);
   if (className) n.className = className;
   if (text !== '') n.textContent = text;
   return n;
-}
-
-function bindMobileSafeTap(target, handler) {
-  let lastFire = 0;
-  const invoke = (ev) => {
-    const now = Date.now();
-    if (now - lastFire < 320) return;
-    lastFire = now;
-    handler(ev);
-  };
-  target.addEventListener(
-    'touchend',
-    (e) => {
-      if (e.cancelable) e.preventDefault();
-      e.stopPropagation();
-      invoke(e);
-    },
-    { passive: false },
-  );
-  target.addEventListener('click', (e) => {
-    e.stopPropagation();
-    invoke(e);
-  });
 }
 
 export function mountSettingsDrawer(controller) {
@@ -50,8 +27,8 @@ export function mountSettingsDrawer(controller) {
   root.id = 'psycheatlas-settings-root';
 
   const drawer = el('div', 'pa-ext-drawer');
-  const header = el('div', 'pa-ext-header');
-  header.appendChild(el('b', '', '📱 PsycheAtlas 心象小手机 · v1.2.0'));
+  const header = el('div', 'pa-ext-header pa-tap');
+  header.appendChild(el('b', '', '📱 PsycheAtlas 心象图谱 · v1.3.0'));
   const chevron = el('span', 'pa-mono', '▾');
   header.appendChild(chevron);
 
@@ -62,19 +39,19 @@ export function mountSettingsDrawer(controller) {
     chevron.textContent = expanded ? '▾' : '▸';
   };
   syncExpand();
-  bindMobileSafeTap(header, () => {
+  header.addEventListener('click', () => {
     expanded = !expanded;
     syncExpand();
   });
 
   const btnOpenPhone = /** @type {HTMLButtonElement} */ (
-    el('button', 'pa-btn pa-btn-primary pa-btn-full', '📱 打开心象小手机')
+    el('button', 'pa-btn pa-btn-primary pa-btn-full pa-tap', '📱 打开心象小手机')
   );
   btnOpenPhone.type = 'button';
   body.appendChild(btnOpenPhone);
 
   const makeSwitch = (text) => {
-    const lbl = el('label', 'pa-switch');
+    const lbl = el('label', 'pa-switch pa-tap');
     const chk = /** @type {HTMLInputElement} */ (el('input'));
     chk.type = 'checkbox';
     lbl.appendChild(chk);
@@ -82,11 +59,18 @@ export function mountSettingsDrawer(controller) {
     return { lbl, chk };
   };
   const swEnabled = makeSwitch('启用心象图谱（随每轮消息注入影响输出）');
-  const swHud = makeSwitch('显示屏幕悬浮按钮（默认关闭）');
+  const swHud = makeSwitch('显示屏幕悬浮图标（可拖拽，默认开启）');
   body.appendChild(swEnabled.lbl);
   body.appendChild(swHud.lbl);
+
+  const btnResetOrb = /** @type {HTMLButtonElement} */ (
+    el('button', 'pa-btn pa-btn-full pa-tap', '📍 重置悬浮图标位置')
+  );
+  btnResetOrb.type = 'button';
+  body.appendChild(btnResetOrb);
+
   body.appendChild(
-    el('div', 'pa-muted', '提示：人物性格维度、API 配置与备份均在小手机界面内，也可从输入框左侧魔法棒菜单打开。'),
+    el('div', 'pa-muted', '提示：按当前聊天自动隔离，仅识别对话中出场的人物并比对世界书完善五层属性；绝不读取角色卡到界面。'),
   );
 
   drawer.appendChild(header);
@@ -100,10 +84,14 @@ export function mountSettingsDrawer(controller) {
     next.showFloatingHud = Boolean(swHud.chk.checked);
     await controller.updateSettings(next);
   };
-  swEnabled.chk.addEventListener('change', () => persist());
-  swHud.chk.addEventListener('change', () => persist());
+  swEnabled.chk.addEventListener('change', () => {
+    persist().catch(() => {});
+  });
+  swHud.chk.addEventListener('change', () => {
+    persist().catch(() => {});
+  });
 
-  bindMobileSafeTap(btnOpenPhone, async () => {
+  btnOpenPhone.addEventListener('click', async () => {
     if (typeof controller.openPhone === 'function') {
       await controller.openPhone();
     } else {
@@ -112,10 +100,19 @@ export function mountSettingsDrawer(controller) {
     }
   });
 
+  btnResetOrb.addEventListener('click', async () => {
+    const next = normalizeSettings(controller.getRuntimeSnapshot().settings);
+    if (!next.showFloatingHud) {
+      next.showFloatingHud = true;
+      await controller.updateSettings(next);
+    }
+    resetFloatingOrbPosition();
+  });
+
   const sync = (snap) => {
     const s = normalizeSettings(snap.settings);
     swEnabled.chk.checked = s.enabled !== false;
-    swHud.chk.checked = s.showFloatingHud === true;
+    swHud.chk.checked = s.showFloatingHud !== false;
   };
 
   controller.subscribe(sync);

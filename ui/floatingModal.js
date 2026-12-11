@@ -1,11 +1,11 @@
 /**
- * @fileoverview PsycheAtlas v1.1.0 清爽小手机（Mini-Phone）界面。
+ * @fileoverview PsycheAtlas v1.3.0 清爽小手机（Mini-Phone）界面 + 高对比度可拖拽悬浮图标。
  *
- * 体验契约：
- * 1. 默认悬浮窗关闭（`showFloatingHud: false`），不遮挡聊天画面；通过酒馆扩展栏「📱 打开心象小手机」或输入框左侧魔法棒菜单随时唤起；
- * 2. 首页仿清爽小手机桌面：顶部轻量状态栏 + 干净人物名录（初始完全无人物） + 右上角「⚙️ 设置」独立配置 API；
- * 3. 开始对话自动读取人物或手动添加后，点击人物卡片进入 5 层现代心理学性格维度详情页，支持随时手动微调与锁定；
- * 4. 底部 Home 指示条轻点即可返回小手机首页。
+ * 体验契约（参照 st-yuzi-phone 经过手机端实战验证的交互实现）：
+ * 1. 高对比度 52px 圆形 SVG 悬浮图标，采用 Pointer Events（setPointerCapture + 6px 拖拽阈值）实现单手拖拽与轻点开关，默认开启且支持一键重置位置；
+ * 2. 所有普通按钮统一采用原生 click 事件 + touch-action: manipulation，彻底根除手机端按钮点不动问题；
+ * 3. 按当前 SillyTavern 聊天会话自动隔离人物名录，绝不将角色卡读取到界面，仅识别对话中出场的人物并比对世界书完善五层属性；
+ * 4. 设置页内置「📚 索引当前世界书」与「🔍 自动索引可用模型名 (/models)」诊断按钮，所有操作均有实时状态反馈。
  */
 
 import {
@@ -36,6 +36,22 @@ import { recomputeLotsDiscrepancies } from '../core/narrativeLots.js';
 
 /** @type {(() => Promise<void>) | null} */
 let externalOpenPhoneFn = null;
+/** @type {(() => boolean) | null} */
+let externalResetOrbPosFn = null;
+
+const ORB_POS_STORAGE_KEY = 'pa_orb_pos_v2';
+const ORB_SIZE = 52;
+const ORB_DRAG_THRESHOLD = 6;
+
+const ORB_SVG_MARKUP =
+  '<svg class="pa-fab-orb-svg" viewBox="0 0 28 28" fill="none" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">' +
+  '<circle cx="14" cy="14" r="10.5" stroke="#ffffff" stroke-width="1.6" stroke-opacity="0.92"/>' +
+  '<path d="M14 5.5V9.2M14 18.8V22.5M5.5 14H9.2M18.8 14H22.5" stroke="#ffffff" stroke-width="1.5" stroke-linecap="round" stroke-opacity="0.85"/>' +
+  '<path d="M10.2 17.4L14 9.8L17.8 17.4L14 15.2L10.2 17.4Z" fill="#ffffff" fill-opacity="0.95"/>' +
+  '<circle cx="14" cy="9.8" r="1.7" fill="#fde047"/>' +
+  '<circle cx="10.2" cy="17.4" r="1.5" fill="#67e8f9"/>' +
+  '<circle cx="17.8" cy="17.4" r="1.5" fill="#c4b5fd"/>' +
+  '</svg>';
 
 function el(tag, className = '', text = '') {
   const n = document.createElement(tag);
@@ -65,27 +81,23 @@ function formatClockNow() {
   return `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
 }
 
+/**
+ * 参照 st-yuzi-phone：普通按钮统一使用原生 click + touch-action: manipulation，
+ * 绝不在 touchend 上调用 preventDefault()，避免手机端滚动误触或吞掉点击事件。
+ */
 function bindMobileSafeTap(target, handler) {
-  let lastFire = 0;
-  const invoke = (ev) => {
-    const now = Date.now();
-    if (now - lastFire < 320) return;
-    lastFire = now;
-    handler(ev);
-  };
-  target.addEventListener(
-    'touchend',
-    (e) => {
-      if (e.cancelable) e.preventDefault();
-      e.stopPropagation();
-      invoke(e);
-    },
-    { passive: false },
-  );
+  if (!target || typeof target.addEventListener !== 'function' || typeof handler !== 'function') return;
+  if (target.classList) target.classList.add('pa-tap');
   target.addEventListener('click', (e) => {
-    e.stopPropagation();
-    invoke(e);
+    handler(e);
   });
+}
+
+export function resetFloatingOrbPosition() {
+  if (typeof externalResetOrbPosFn === 'function') {
+    return externalResetOrbPosFn();
+  }
+  return false;
 }
 
 export async function forceOpenAndResetModal() {
@@ -194,80 +206,109 @@ function createPrecisionSlider({
 
 export function mountFloatingModal(controller) {
   if (typeof document === 'undefined' || !document.body || !controller) return false;
-  const existingFab = document.getElementById('pa-fab-host');
+  const existingFab = document.getElementById('pa-fab-root');
   const existingModal = document.getElementById('pa-modal-backdrop');
   const hasActiveOpener =
     typeof externalOpenPhoneFn === 'function' ||
     (typeof globalThis !== 'undefined' && typeof globalThis.__PSYCHE_ATLAS_OPEN_PHONE__ === 'function');
   if (existingFab && existingModal && hasActiveOpener) return true;
   if (existingFab) existingFab.remove();
+  const legacyFab = document.getElementById('pa-fab-host');
+  if (legacyFab) legacyFab.remove();
   if (existingModal) existingModal.remove();
 
-  // ==================== 1. 可选悬浮胶囊（默认关闭，仅用户手动开启时显示） ====================
-  const fabHost = el('div', 'pa-hud-root');
-  fabHost.id = 'pa-fab-host';
-  let posRight = 12;
-  let posBottom = 104;
+  // ==================== 1. 参照 st-yuzi-phone 的高对比度圆形 SVG 悬浮图标 ====================
+  const fabRoot = el('div', 'pa-fab-root');
+  fabRoot.id = 'pa-fab-root';
 
-  const applyFabPos = (rightPx, bottomPx, visible = false) => {
-    const winW = typeof window !== 'undefined' && window.innerWidth > 120 ? window.innerWidth : 390;
-    const winH = typeof window !== 'undefined' && window.innerHeight > 160 ? window.innerHeight : 720;
-    const safeRight = Math.round(clamp(rightPx, 8, Math.max(8, winW - 110), 12));
-    const safeBottom = Math.round(clamp(bottomPx, 64, Math.max(64, winH - 64), 104));
+  const fabOrb = /** @type {HTMLButtonElement} */ (el('button', 'pa-fab-orb'));
+  fabOrb.id = 'pa-fab-orb';
+  fabOrb.type = 'button';
+  fabOrb.title = 'PsycheAtlas 心象图谱（拖拽移动 / 点击打开）';
+  fabOrb.setAttribute('aria-label', '打开 PsycheAtlas 心象小手机');
+  fabOrb.innerHTML = ORB_SVG_MARKUP;
 
-    if (visible && document.body && fabHost.parentElement !== document.body) {
-      document.body.appendChild(fabHost);
-    } else if (visible && document.body && !isOpen && document.body.lastElementChild !== fabHost) {
-      document.body.appendChild(fabHost);
-    }
+  const fabBadge = el('span', 'pa-fab-orb-badge pa-hidden', '0');
+  fabOrb.appendChild(fabBadge);
+  fabRoot.appendChild(fabOrb);
+  document.body.appendChild(fabRoot);
 
-    fabHost.style.cssText =
-      `position:fixed !important;right:${safeRight}px !important;bottom:${safeBottom}px !important;` +
-      'top:auto !important;left:auto !important;width:auto !important;height:auto !important;' +
-      'z-index:2147483645 !important;box-sizing:border-box !important;' +
-      'visibility:visible !important;opacity:1 !important;pointer-events:auto !important;transform:none !important;' +
-      `display:${visible ? 'block' : 'none'} !important;`;
+  const getViewportSize = () => {
+    const vv = typeof window !== 'undefined' ? window.visualViewport : null;
+    const winW = vv && vv.width > 120 ? Math.round(vv.width) : typeof window !== 'undefined' && window.innerWidth > 120 ? window.innerWidth : 390;
+    const winH = vv && vv.height > 160 ? Math.round(vv.height) : typeof window !== 'undefined' && window.innerHeight > 160 ? window.innerHeight : 720;
+    return { winW, winH };
   };
 
-  if (typeof window !== 'undefined') {
-    window.addEventListener('resize', () => {
-      const s = normalizeSettings(controller.getRuntimeSnapshot().settings);
-      applyFabPos(posRight, posBottom, s.showFloatingHud === true);
-    });
-  }
+  const constrainOrbPos = (x, y) => {
+    const { winW, winH } = getViewportSize();
+    const minX = 8;
+    const maxX = Math.max(minX, winW - ORB_SIZE - 8);
+    const minY = 54;
+    const maxY = Math.max(minY, winH - ORB_SIZE - 68);
+    return {
+      left: Math.round(clamp(x, minX, maxX, maxX)),
+      top: Math.round(clamp(y, minY, maxY, Math.round(winH * 0.36))),
+    };
+  };
 
+  const getDefaultOrbPos = () => {
+    const { winW, winH } = getViewportSize();
+    return constrainOrbPos(winW - ORB_SIZE - 12, Math.round(winH * 0.36));
+  };
+
+  let orbPos = getDefaultOrbPos();
   try {
-    const raw = typeof localStorage !== 'undefined' ? localStorage.getItem('pa_hud_pos_v1') : null;
-    if (raw && typeof window !== 'undefined' && window.innerWidth > 120) {
+    const raw = typeof localStorage !== 'undefined' ? localStorage.getItem(ORB_POS_STORAGE_KEY) : null;
+    if (raw) {
       const p = JSON.parse(raw);
-      if (p && Number.isFinite(p.right) && Number.isFinite(p.bottom)) {
-        posRight = clamp(p.right, 6, Math.max(6, window.innerWidth - 130), 12);
-        posBottom = clamp(p.bottom, 64, Math.max(64, window.innerHeight - 80), 104);
+      if (p && Number.isFinite(p.left) && Number.isFinite(p.top)) {
+        orbPos = constrainOrbPos(p.left, p.top);
       }
     }
   } catch {
     // ignore
   }
-  // 初始默认隐藏悬浮按钮
-  applyFabPos(posRight, posBottom, false);
 
-  const fabShell = el('div', 'pa-fab-shell');
-  fabShell.style.cssText =
-    'display:inline-flex !important;align-items:stretch !important;max-width:calc(100vw - 20px) !important;' +
-    'border-radius:999px !important;border:1px solid rgba(165,180,252,0.55) !important;' +
-    'background:rgba(15,23,42,0.92) !important;box-shadow:0 8px 24px rgba(0,0,0,0.55) !important;' +
-    'backdrop-filter:blur(12px) !important;overflow:hidden !important;pointer-events:auto !important;';
+  const applyOrbState = (visible = true) => {
+    orbPos = constrainOrbPos(orbPos.left, orbPos.top);
+    if (document.body && fabRoot.parentElement !== document.body) {
+      document.body.appendChild(fabRoot);
+    }
+    fabOrb.hidden = !visible;
+    fabOrb.style.left = `${orbPos.left}px`;
+    fabOrb.style.top = `${orbPos.top}px`;
+    fabOrb.style.display = visible ? 'inline-flex' : 'none';
+    fabOrb.setAttribute('aria-hidden', visible ? 'false' : 'true');
+  };
 
-  const fabGrip = el('span', 'pa-fab-grip', '⠿');
-  const fabOpenBtn = /** @type {HTMLButtonElement} */ (el('button', 'pa-fab-open'));
-  fabOpenBtn.type = 'button';
-  const fabText = el('span', '', '📱 心象');
-  fabText.style.cssText = 'color:#f8fafc !important;font-size:12px !important;font-weight:700 !important;';
-  fabOpenBtn.appendChild(fabText);
-  fabShell.appendChild(fabGrip);
-  fabShell.appendChild(fabOpenBtn);
-  fabHost.appendChild(fabShell);
-  document.body.appendChild(fabHost);
+  const handleViewportChange = () => {
+    const s = normalizeSettings(controller.getRuntimeSnapshot().settings);
+    applyOrbState(s.showFloatingHud !== false);
+  };
+  if (typeof window !== 'undefined') {
+    window.addEventListener('resize', handleViewportChange);
+    window.addEventListener('orientationchange', handleViewportChange);
+    if (window.visualViewport && typeof window.visualViewport.addEventListener === 'function') {
+      window.visualViewport.addEventListener('resize', handleViewportChange);
+    }
+  }
+
+  externalResetOrbPosFn = () => {
+    orbPos = getDefaultOrbPos();
+    try {
+      if (typeof localStorage !== 'undefined') {
+        localStorage.setItem(ORB_POS_STORAGE_KEY, JSON.stringify(orbPos));
+      }
+    } catch {
+      // ignore
+    }
+    const s = normalizeSettings(controller.getRuntimeSnapshot().settings);
+    applyOrbState(s.showFloatingHud !== false);
+    return true;
+  };
+
+  applyOrbState(normalizeSettings(controller.getRuntimeSnapshot().settings).showFloatingHud !== false);
 
   // ==================== 2. 清爽小手机居中弹窗 ====================
   const modalBackdrop = el('div', 'pa-hud-root pa-hidden');
@@ -326,8 +367,6 @@ export function mountFloatingModal(controller) {
   document.body.appendChild(modalBackdrop);
 
   modalBackdrop.addEventListener('click', (e) => {
-    // 450ms 保护期：彻底免疫手机端 touchend 打开遮罩后 20ms 合成 click 穿透误关弹窗！
-    if (Date.now() - modalOpenedAt < 450) return;
     if (e.target === modalBackdrop) {
       isOpen = false;
       setModalOpen(false);
@@ -377,6 +416,23 @@ export function mountFloatingModal(controller) {
   navBar.appendChild(navRightWrap);
   phoneFrame.appendChild(navBar);
 
+  // --- 顶部内联操作反馈条（确保每次点按钮都有清晰可见的即时响应） ---
+  const inlineToast = el('div', 'pa-toast pa-hidden', '');
+  inlineToast.id = 'pa-inline-toast';
+  phoneFrame.appendChild(inlineToast);
+  /** @type {ReturnType<typeof setTimeout> | null} */
+  let toastTimer = null;
+  const showToast = (msg, tone = 'info') => {
+    if (!msg) return;
+    inlineToast.textContent = String(msg);
+    inlineToast.className = `pa-toast ${tone === 'ok' ? 'pa-toast-ok' : tone === 'err' ? 'pa-toast-err' : ''}`;
+    if (toastTimer !== null) clearTimeout(toastTimer);
+    toastTimer = setTimeout(() => {
+      inlineToast.classList.add('pa-hidden');
+      toastTimer = null;
+    }, 4200);
+  };
+
   // --- 小手机屏幕滚动内容区 ---
   const scrollWrap = el('div', 'pa-modal-scroll');
   phoneFrame.appendChild(scrollWrap);
@@ -393,19 +449,30 @@ export function mountFloatingModal(controller) {
   homeBarWrap.appendChild(el('div', 'pa-phone-homebar'));
   phoneFrame.appendChild(homeBarWrap);
 
-  // ==================== 1. 小手机首页（初始完全没有人物，清爽干净） ====================
+  // ==================== 1. 小手机首页（按当前聊天自动隔离，绝不读取角色卡到界面） ====================
+  const chatHeaderRow = el('div', 'pa-row-between');
+  const chatScopePill = el('span', 'pa-chat-pill', '💬 当前聊天 · 自动隔离');
+  const btnScanDialogue = /** @type {HTMLButtonElement} */ (
+    el('button', 'pa-phone-icon-btn pa-tap', '🔎 扫描出场人物')
+  );
+  btnScanDialogue.type = 'button';
+  btnScanDialogue.style.fontSize = '11px';
+  btnScanDialogue.style.minHeight = '28px';
+  chatHeaderRow.appendChild(chatScopePill);
+  chatHeaderRow.appendChild(btnScanDialogue);
+  viewHome.appendChild(chatHeaderRow);
+
   const addFormCard = el('div', 'pa-card pa-hidden');
-  addFormCard.appendChild(el('div', 'pa-section-title', '添加人物档案'));
-  const enrollSelect = /** @type {HTMLSelectElement} */ (el('select', 'pa-select'));
+  addFormCard.appendChild(el('div', 'pa-section-title', '手动添加人物档案（当前聊天）'));
   const enrollInput = /** @type {HTMLInputElement} */ (el('input', 'pa-input'));
   enrollInput.type = 'text';
-  enrollInput.placeholder = '输入人物名称…';
+  enrollInput.placeholder = '输入对话中出现的人物名称…';
   const enrollLoreWrap = el('label', 'pa-switch');
   const chkEnrollLore = /** @type {HTMLInputElement} */ (el('input'));
   chkEnrollLore.type = 'checkbox';
   chkEnrollLore.checked = true;
   enrollLoreWrap.appendChild(chkEnrollLore);
-  enrollLoreWrap.appendChild(el('span', '', '自动读取角色卡与世界书建立五层维度'));
+  enrollLoreWrap.appendChild(el('span', '', '自动比对世界书建立五层维度'));
   const enrollBtns = el('div', 'pa-btn-grid');
   const btnConfirmEnroll = /** @type {HTMLButtonElement} */ (el('button', 'pa-btn pa-btn-primary', '确认添加'));
   btnConfirmEnroll.type = 'button';
@@ -413,33 +480,26 @@ export function mountFloatingModal(controller) {
   btnCancelEnroll.type = 'button';
   enrollBtns.appendChild(btnConfirmEnroll);
   enrollBtns.appendChild(btnCancelEnroll);
-  addFormCard.appendChild(enrollSelect);
   addFormCard.appendChild(enrollInput);
   addFormCard.appendChild(enrollLoreWrap);
   addFormCard.appendChild(enrollBtns);
   viewHome.appendChild(addFormCard);
 
   const emptyPhoneBox = el('div', 'pa-empty-phone');
-  emptyPhoneBox.appendChild(el('div', 'pa-empty-avatar', '👤'));
-  emptyPhoneBox.appendChild(el('div', 'pa-empty-title', '还没有人物档案'));
+  emptyPhoneBox.appendChild(el('div', 'pa-empty-avatar', '🧭'));
+  emptyPhoneBox.appendChild(el('div', 'pa-empty-title', '当前聊天暂无出场人物'));
   emptyPhoneBox.appendChild(
-    el('div', 'pa-muted', '开始对话后会自动读取人物并建立五层性格维度；点进人物即可查看与微调。'),
+    el('div', 'pa-muted', '不会读取角色卡；对话中出现具名人物后会自动识别导入并比对世界书，或点击下方按钮扫描。'),
   );
-  const btnQuickReadCurrent = /** @type {HTMLButtonElement} */ (
-    el('button', 'pa-btn pa-btn-primary pa-hidden', '✨ 立即读取当前对话人物')
+  const btnEmptyScan = /** @type {HTMLButtonElement} */ (
+    el('button', 'pa-btn pa-btn-primary', '🔎 扫描本段对话出场人物')
   );
-  btnQuickReadCurrent.type = 'button';
+  btnEmptyScan.type = 'button';
   const btnEmptyManualAdd = /** @type {HTMLButtonElement} */ (el('button', 'pa-btn', '＋ 手动添加人物'));
   btnEmptyManualAdd.type = 'button';
-  emptyPhoneBox.appendChild(btnQuickReadCurrent);
+  emptyPhoneBox.appendChild(btnEmptyScan);
   emptyPhoneBox.appendChild(btnEmptyManualAdd);
   viewHome.appendChild(emptyPhoneBox);
-
-  const quickReadBanner = /** @type {HTMLButtonElement} */ (
-    el('button', 'pa-btn pa-btn-primary pa-btn-full pa-hidden', '✨ 读取当前对话新人物')
-  );
-  quickReadBanner.type = 'button';
-  viewHome.appendChild(quickReadBanner);
 
   const rosterListBox = el('div', 'pa-stack pa-hidden');
   viewHome.appendChild(rosterListBox);
@@ -881,16 +941,22 @@ export function mountFloatingModal(controller) {
 
   // --- 详情页 Tab 4：第 4 层叙事 + 第 5 层生态与 5P ---
   const loreRebtn = /** @type {HTMLButtonElement} */ (
-    el('button', 'pa-btn pa-btn-primary pa-btn-full', '✨ 重新读取角色卡 / 世界书完善五层画像')
+    el('button', 'pa-btn pa-btn-primary pa-btn-full', '📚 比对世界书完善五层画像')
   );
   loreRebtn.type = 'button';
   bindMobileSafeTap(loreRebtn, async () => {
     if (!selectedCharKey) return;
     loreRebtn.disabled = true;
+    const origText = loreRebtn.textContent;
+    loreRebtn.textContent = '⏳ 正在比对世界书…';
     try {
-      await controller.bootstrapCharacter(selectedCharKey, true);
+      const res = await controller.bootstrapCharacter(selectedCharKey, true);
+      showToast(res?.message || '世界书比对完成', res?.ok ? 'ok' : 'err');
       await refreshPhone();
+    } catch (err) {
+      showToast(`世界书比对失败：${err instanceof Error ? err.message : String(err)}`, 'err');
     } finally {
+      loreRebtn.textContent = origText;
       loreRebtn.disabled = false;
     }
   });
@@ -1070,7 +1136,18 @@ export function mountFloatingModal(controller) {
   histCard.appendChild(histListBox);
   detailTabs.lots.body.appendChild(histCard);
 
-  // ==================== 3. 独立「⚙️ 设置与 API」页（所有 API 与系统开关集中于此） ====================
+  // ==================== 3. 独立「⚙️ 设置与 API」页（世界书索引 + API + 系统开关） ====================
+  const worldCard = el('div', 'pa-card');
+  worldCard.appendChild(el('div', 'pa-section-title', '📚 世界书索引与检测'));
+  const btnInspectWorld = /** @type {HTMLButtonElement} */ (
+    el('button', 'pa-btn pa-btn-primary pa-btn-full', '🔍 索引当前已启用世界书')
+  );
+  btnInspectWorld.type = 'button';
+  const worldStatusBanner = el('div', 'pa-status-banner pa-hidden', '');
+  worldCard.appendChild(btnInspectWorld);
+  worldCard.appendChild(worldStatusBanner);
+  viewSettings.appendChild(worldCard);
+
   const apiSetCard = el('div', 'pa-card');
   apiSetCard.appendChild(el('div', 'pa-section-title', '🔌 主力 API 设置（支持自动索引模型）'));
   const fBaseUrl = mkTxt('Base URL（末尾含 /v1）', 'https://api.openai.com/v1', () => {});
@@ -1113,11 +1190,16 @@ export function mountFloatingModal(controller) {
   const swEnabled = mkSwitch('随每轮消息发送五层心理档案，影响模型输出');
   const swAutoEval = mkSwitch('每轮对话后自动演化人物状态与 LOTS 证据');
   const swAutoEnroll = mkSwitch('对话出现新人物时自动读取世界书建档');
-  const swShowHud = mkSwitch('在屏幕显示悬浮快捷按钮（默认关闭）');
+  const swShowHud = mkSwitch('在屏幕显示悬浮图标（可拖拽，默认开启）');
+  const btnResetOrbInSettings = /** @type {HTMLButtonElement} */ (
+    el('button', 'pa-btn pa-btn-full', '📍 重置悬浮图标位置')
+  );
+  btnResetOrbInSettings.type = 'button';
   sysCard.appendChild(swEnabled.lbl);
   sysCard.appendChild(swAutoEval.lbl);
   sysCard.appendChild(swAutoEnroll.lbl);
   sysCard.appendChild(swShowHud.lbl);
+  sysCard.appendChild(btnResetOrbInSettings);
   viewSettings.appendChild(sysCard);
 
   const backupCard = el('div', 'pa-card');
@@ -1148,22 +1230,77 @@ export function mountFloatingModal(controller) {
     await controller.updateSettings(next);
   };
   for (const c of [swEnabled.chk, swAutoEval.chk, swAutoEnroll.chk, swShowHud.chk]) {
-    c.addEventListener('change', () => saveSettingsFromPhone());
+    c.addEventListener('change', () => {
+      saveSettingsFromPhone().catch((err) => {
+        showToast(`保存设置失败：${err instanceof Error ? err.message : String(err)}`, 'err');
+      });
+    });
   }
+  bindMobileSafeTap(btnResetOrbInSettings, async () => {
+    try {
+      if (!swShowHud.chk.checked) {
+        swShowHud.chk.checked = true;
+        await saveSettingsFromPhone();
+      }
+      resetFloatingOrbPosition();
+      showToast('已重置悬浮图标到默认位置', 'ok');
+    } catch (err) {
+      showToast(`重置失败：${err instanceof Error ? err.message : String(err)}`, 'err');
+    }
+  });
+  bindMobileSafeTap(btnInspectWorld, async () => {
+    btnInspectWorld.disabled = true;
+    const orig = btnInspectWorld.textContent;
+    btnInspectWorld.textContent = '⏳ 正在索引世界书…';
+    worldStatusBanner.className = 'pa-status-banner';
+    worldStatusBanner.textContent = '正在扫描酒馆全局世界书、当前聊天世界书与内嵌词条…';
+    try {
+      const report = await controller.inspectWorldInfo();
+      const bookSummary = (report.books || [])
+        .map((b) => `${b.name}(${b.ok ? `${b.acceptedCount}条` : `失败:${b.error || '未知'}`})`)
+        .join('；');
+      const ok = report.totalEntries > 0;
+      worldStatusBanner.className = `pa-status-banner ${ok ? 'pa-status-ok' : 'pa-status-err'}`;
+      worldStatusBanner.textContent = bookSummary ? `${report.status}｜${bookSummary}` : report.status;
+      showToast(report.status, ok ? 'ok' : 'err');
+    } catch (err) {
+      const msg = `世界书索引失败：${err instanceof Error ? err.message : String(err)}`;
+      worldStatusBanner.className = 'pa-status-banner pa-status-err';
+      worldStatusBanner.textContent = msg;
+      showToast(msg, 'err');
+    } finally {
+      btnInspectWorld.textContent = orig;
+      btnInspectWorld.disabled = false;
+    }
+  });
   bindMobileSafeTap(btnSaveApi, async () => {
-    await saveSettingsFromPhone();
-    apiProbeBanner.className = 'pa-status-banner pa-status-ok';
-    apiProbeBanner.textContent = 'API 配置已保存';
+    btnSaveApi.disabled = true;
+    try {
+      await saveSettingsFromPhone();
+      apiProbeBanner.className = 'pa-status-banner pa-status-ok';
+      apiProbeBanner.textContent = 'API 配置已保存';
+      showToast('API 配置已保存', 'ok');
+    } catch (err) {
+      const msg = `保存失败：${err instanceof Error ? err.message : String(err)}`;
+      apiProbeBanner.className = 'pa-status-banner pa-status-err';
+      apiProbeBanner.textContent = msg;
+      showToast(msg, 'err');
+    } finally {
+      btnSaveApi.disabled = false;
+    }
   });
   bindMobileSafeTap(btnFetchModels, async () => {
-    await saveSettingsFromPhone();
     btnFetchModels.disabled = true;
+    const orig = btnFetchModels.textContent;
+    btnFetchModels.textContent = '⏳ 正在索引模型…';
     apiProbeBanner.className = 'pa-status-banner';
-    apiProbeBanner.textContent = '正在索引可用模型…';
+    apiProbeBanner.textContent = '正在请求 /models 索引可用模型…';
     try {
+      await saveSettingsFromPhone();
       const r = await controller.indexApiModels();
       apiProbeBanner.className = `pa-status-banner ${r.ok ? 'pa-status-ok' : 'pa-status-err'}`;
       apiProbeBanner.textContent = r.message;
+      showToast(r.message, r.ok ? 'ok' : 'err');
       if (r.ok && r.models.length > 0) {
         clear(selModels);
         selModels.appendChild(el('option', '', `-- 共 ${r.models.length} 个模型，点选填入 --`));
@@ -1174,7 +1311,13 @@ export function mountFloatingModal(controller) {
           selModels.appendChild(o);
         }
       }
+    } catch (err) {
+      const msg = `模型索引失败：${err instanceof Error ? err.message : String(err)}`;
+      apiProbeBanner.className = 'pa-status-banner pa-status-err';
+      apiProbeBanner.textContent = msg;
+      showToast(msg, 'err');
     } finally {
+      btnFetchModels.textContent = orig;
       btnFetchModels.disabled = false;
     }
   });
@@ -1184,15 +1327,24 @@ export function mountFloatingModal(controller) {
     await saveSettingsFromPhone();
   });
   bindMobileSafeTap(btnTestApi, async () => {
-    await saveSettingsFromPhone();
     btnTestApi.disabled = true;
+    const orig = btnTestApi.textContent;
+    btnTestApi.textContent = '⏳ 测试中…';
     apiProbeBanner.className = 'pa-status-banner';
-    apiProbeBanner.textContent = '正在测试连接…';
+    apiProbeBanner.textContent = '正在测试连通性…';
     try {
+      await saveSettingsFromPhone();
       const r = await controller.probeApiConnection();
       apiProbeBanner.className = `pa-status-banner ${r.ok ? 'pa-status-ok' : 'pa-status-err'}`;
       apiProbeBanner.textContent = r.message;
+      showToast(r.message, r.ok ? 'ok' : 'err');
+    } catch (err) {
+      const msg = `连通性测试失败：${err instanceof Error ? err.message : String(err)}`;
+      apiProbeBanner.className = 'pa-status-banner pa-status-err';
+      apiProbeBanner.textContent = msg;
+      showToast(msg, 'err');
     } finally {
+      btnTestApi.textContent = orig;
       btnTestApi.disabled = false;
     }
   });
@@ -1411,39 +1563,40 @@ export function mountFloatingModal(controller) {
     const snap = controller.getRuntimeSnapshot();
     const settings = normalizeSettings(snap.settings);
 
-    // 默认隐藏悬浮按钮，仅当用户显式开启 showFloatingHud === true 时显示
-    applyFabPos(posRight, posBottom, settings.showFloatingHud === true);
-    fabText.textContent = snap.activeProfile ? `📱 ${snap.activeProfile.characterName}` : '📱 心象';
+    applyOrbState(settings.showFloatingHud !== false);
+    fabOrb.classList.toggle('pa-active', isOpen);
+
+    const allChars = await controller.getAllCharacters();
+    if (allChars.length > 0) {
+      fabBadge.textContent = String(allChars.length);
+      fabBadge.classList.remove('pa-hidden');
+    } else {
+      fabBadge.classList.add('pa-hidden');
+    }
 
     clockEl.textContent = formatClockNow();
     pillDot.classList.toggle('pa-phone-dot-off', settings.enabled === false);
     pillLabel.textContent = settings.enabled !== false ? '心象已激活' : '已暂停';
+
+    const chatLabel = snap.chatIdentity?.hasActiveChat
+      ? `💬 当前聊天已自动隔离（${allChars.length}人）`
+      : '💬 等待进入聊天会话';
+    chatScopePill.textContent = chatLabel;
 
     if (!isOpen) return;
 
     swEnabled.chk.checked = settings.enabled !== false;
     swAutoEval.chk.checked = settings.autoEvaluateOnMessage !== false;
     swAutoEnroll.chk.checked = settings.autoEnrollOnChat !== false;
-    swShowHud.chk.checked = settings.showFloatingHud === true;
+    swShowHud.chk.checked = settings.showFloatingHud !== false;
     if (document.activeElement !== fBaseUrl.inp) fBaseUrl.inp.value = settings.api.baseUrl || '';
     if (document.activeElement !== fApiKey.inp) fApiKey.inp.value = settings.api.apiKey || '';
     if (document.activeElement !== fModelName.inp) fModelName.inp.value = settings.api.model || '';
 
-    const allChars = await controller.getAllCharacters();
-    const detected = snap.detectedIdentity;
-    const alreadyIn = detected && allChars.some((c) => c.characterKey === detected.characterKey);
-
     if (allChars.length === 0) {
       emptyPhoneBox.classList.remove('pa-hidden');
       rosterListBox.classList.add('pa-hidden');
-      quickReadBanner.classList.add('pa-hidden');
       clear(rosterListBox);
-      if (detected) {
-        btnQuickReadCurrent.classList.remove('pa-hidden');
-        btnQuickReadCurrent.textContent = `✨ 立即读取当前人物「${detected.characterName}」`;
-      } else {
-        btnQuickReadCurrent.classList.add('pa-hidden');
-      }
       if (currentView === 'detail') {
         selectedCharKey = null;
         draftProfile = null;
@@ -1454,23 +1607,17 @@ export function mountFloatingModal(controller) {
 
     emptyPhoneBox.classList.add('pa-hidden');
     rosterListBox.classList.remove('pa-hidden');
-    if (detected && !alreadyIn) {
-      quickReadBanner.classList.remove('pa-hidden');
-      quickReadBanner.textContent = `✨ 读取当前对话新人物「${detected.characterName}」`;
-    } else {
-      quickReadBanner.classList.add('pa-hidden');
-    }
 
     clear(rosterListBox);
     for (const c of allChars) {
-      const isCur = snap.activeCharacterKey === c.characterKey || detected?.characterKey === c.characterKey;
+      const isCur = snap.activeCharacterKey === c.characterKey;
       const tile = el('div', 'pa-char-tile');
       const avatarChar = (c.characterName || '人').slice(0, 1);
       tile.appendChild(el('div', 'pa-char-avatar', avatarChar));
 
       const info = el('div', 'pa-char-info');
       const nameRow = el('div', 'pa-char-name', c.characterName);
-      if (isCur) nameRow.appendChild(el('span', 'pa-badge pa-badge-ok', '当前'));
+      if (isCur) nameRow.appendChild(el('span', 'pa-badge pa-badge-ok', '活跃'));
       if (c.manualLocks?.characterLocked) nameRow.appendChild(el('span', 'pa-badge pa-badge-warn', '🔒'));
       info.appendChild(nameRow);
       info.appendChild(
@@ -1505,59 +1652,98 @@ export function mountFloatingModal(controller) {
     }
   };
 
-  // ==================== 拖拽手柄（仅当悬浮按钮开启时使用） ====================
-  const startGripDrag = (sx, sy, moveEv, endEv, getPt) => {
-    const rect = fabHost.getBoundingClientRect();
-    const origR = Math.max(6, window.innerWidth - rect.right);
-    const origB = Math.max(64, window.innerHeight - rect.bottom);
-    let moved = false;
-    const onMove = (ev) => {
-      const pt = getPt(ev);
-      if (!pt) return;
-      if (Math.hypot(pt.x - sx, pt.y - sy) > 14) moved = true;
-      if (!moved) return;
-      if (ev.cancelable) ev.preventDefault();
-      posRight = Math.round(clamp(origR - (pt.x - sx), 6, Math.max(6, window.innerWidth - 120), 12));
-      posBottom = Math.round(clamp(origB - (pt.y - sy), 60, Math.max(60, window.innerHeight - 75), 104));
-      applyFabPos(posRight, posBottom, true);
-    };
-    const onEnd = () => {
-      window.removeEventListener(moveEv, onMove);
-      window.removeEventListener(endEv, onEnd);
-      if (moved) {
-        try {
-          localStorage.setItem('pa_hud_pos_v1', JSON.stringify({ right: posRight, bottom: posBottom }));
-        } catch {
-          // ignore
-        }
-      } else {
-        openToHome();
-      }
-    };
-    window.addEventListener(moveEv, onMove, { passive: false });
-    window.addEventListener(endEv, onEnd);
+  // ==================== 参照 st-yuzi-phone 的悬浮图标 Pointer Events 拖拽/点击 ====================
+  const togglePhoneOpen = () => {
+    if (isOpen) {
+      isOpen = false;
+      setModalOpen(false);
+      fabOrb.classList.remove('pa-active');
+    } else {
+      openToHome();
+    }
   };
 
-  fabGrip.addEventListener(
-    'touchstart',
-    (e) => {
-      const t = e.touches?.[0];
-      if (!t) return;
-      e.stopPropagation();
-      startGripDrag(t.clientX, t.clientY, 'touchmove', 'touchend', (ev) => {
-        const touch = /** @type {TouchEvent} */ (ev).touches?.[0];
-        return touch ? { x: touch.clientX, y: touch.clientY } : null;
-      });
-    },
-    { passive: true },
-  );
-  fabGrip.addEventListener('mousedown', (e) => {
-    e.preventDefault();
-    e.stopPropagation();
-    startGripDrag(e.clientX, e.clientY, 'mousemove', 'mouseup', (ev) => ({
-      x: /** @type {MouseEvent} */ (ev).clientX,
-      y: /** @type {MouseEvent} */ (ev).clientY,
-    }));
+  let orbPointerId = null;
+  let orbHasMoved = false;
+  let orbStartX = 0;
+  let orbStartY = 0;
+  let orbOffsetX = 0;
+  let orbOffsetY = 0;
+  let orbStartTime = 0;
+  let orbSuppressNextClick = false;
+
+  const resetOrbGesture = (e) => {
+    if (orbPointerId !== null && e && typeof e.pointerId === 'number') {
+      try {
+        fabOrb.releasePointerCapture(e.pointerId);
+      } catch {
+        // ignore
+      }
+    }
+    fabOrb.classList.remove('pa-dragging');
+    orbPointerId = null;
+    orbHasMoved = false;
+  };
+
+  fabOrb.addEventListener('contextmenu', (e) => e.preventDefault());
+  fabOrb.addEventListener('pointerdown', (e) => {
+    if (!e.isPrimary) return;
+    orbStartTime = Date.now();
+    orbHasMoved = false;
+    orbPointerId = e.pointerId;
+    const rect = fabOrb.getBoundingClientRect();
+    orbOffsetX = e.clientX - rect.left;
+    orbOffsetY = e.clientY - rect.top;
+    orbStartX = e.clientX;
+    orbStartY = e.clientY;
+    try {
+      fabOrb.setPointerCapture(e.pointerId);
+    } catch {
+      // ignore
+    }
+    fabOrb.classList.add('pa-dragging');
+  });
+
+  fabOrb.addEventListener('pointermove', (e) => {
+    if (e.pointerId !== orbPointerId) return;
+    if (Math.hypot(e.clientX - orbStartX, e.clientY - orbStartY) > ORB_DRAG_THRESHOLD) {
+      orbHasMoved = true;
+    }
+    if (!orbHasMoved) return;
+    orbPos = constrainOrbPos(e.clientX - orbOffsetX, e.clientY - orbOffsetY);
+    fabOrb.style.left = `${orbPos.left}px`;
+    fabOrb.style.top = `${orbPos.top}px`;
+  });
+
+  fabOrb.addEventListener('pointerup', (e) => {
+    if (e.pointerId !== orbPointerId) return;
+    const moved = orbHasMoved;
+    const elapsed = Date.now() - orbStartTime;
+    resetOrbGesture(e);
+    orbSuppressNextClick = true;
+    setTimeout(() => {
+      orbSuppressNextClick = false;
+    }, 350);
+
+    if (moved) {
+      try {
+        if (typeof localStorage !== 'undefined') {
+          localStorage.setItem(ORB_POS_STORAGE_KEY, JSON.stringify(orbPos));
+        }
+      } catch {
+        // ignore
+      }
+    } else if (elapsed < 320) {
+      togglePhoneOpen();
+    }
+  });
+
+  fabOrb.addEventListener('pointercancel', resetOrbGesture);
+  fabOrb.addEventListener('lostpointercapture', resetOrbGesture);
+  fabOrb.addEventListener('click', () => {
+    // 兼容键盘回车或非 PointerEvent 环境的点击触发，避免与 pointerup 重复触发
+    if (orbSuppressNextClick) return;
+    togglePhoneOpen();
   });
 
   // ==================== 小手机导航与交互事件 ====================
@@ -1568,7 +1754,7 @@ export function mountFloatingModal(controller) {
     addFormCard.classList.add('pa-hidden');
     setView('home');
     setModalOpen(true);
-    await controller.syncActiveCharacter({ enrollIfMissing: false });
+    await controller.syncCurrentChat();
     await refreshPhone();
   };
 
@@ -1577,17 +1763,10 @@ export function mountFloatingModal(controller) {
     globalThis.__PSYCHE_ATLAS_OPEN_PHONE__ = openToHome;
   }
 
-  bindMobileSafeTap(fabOpenBtn, () => {
-    if (isOpen) {
-      isOpen = false;
-      setModalOpen(false);
-    } else {
-      openToHome();
-    }
-  });
   bindMobileSafeTap(btnClosePhone, () => {
     isOpen = false;
     setModalOpen(false);
+    fabOrb.classList.remove('pa-active');
   });
   bindMobileSafeTap(btnNavBack, () => {
     selectedCharKey = null;
@@ -1609,54 +1788,49 @@ export function mountFloatingModal(controller) {
   });
 
   const openAddForm = () => {
-    const hidden = addFormCard.classList.toggle('pa-hidden');
-    if (!hidden) {
-      clear(enrollSelect);
-      enrollSelect.appendChild(el('option', '', '-- 可选：从酒馆角色卡选择 --'));
-      for (const c of controller.getKnownSTCharacters()) {
-        const o = document.createElement('option');
-        o.value = c.characterKey;
-        o.dataset.name = c.characterName;
-        o.textContent = `${c.characterName}`;
-        enrollSelect.appendChild(o);
-      }
-    }
+    addFormCard.classList.toggle('pa-hidden');
   };
   bindMobileSafeTap(btnNavAdd, openAddForm);
   bindMobileSafeTap(btnEmptyManualAdd, openAddForm);
-  enrollSelect.addEventListener('change', () => {
-    const opt = enrollSelect.selectedOptions?.[0];
-    if (opt && opt.dataset.name) enrollInput.value = opt.dataset.name;
-  });
   bindMobileSafeTap(btnCancelEnroll, () => addFormCard.classList.add('pa-hidden'));
   bindMobileSafeTap(btnConfirmEnroll, async () => {
     const name = enrollInput.value.trim();
-    const key = enrollSelect.value || name;
-    if (!name && !key) return;
+    if (!name) {
+      showToast('请输入要添加的人物名称', 'err');
+      return;
+    }
     btnConfirmEnroll.disabled = true;
     try {
-      await controller.ensureCharacterProfile(key, name || key, { readWorldInfo: Boolean(chkEnrollLore.checked) });
+      await controller.ensureCharacterProfile(name, name, { readWorldInfo: Boolean(chkEnrollLore.checked) });
       enrollInput.value = '';
       addFormCard.classList.add('pa-hidden');
       setView('home');
+      showToast(`已添加「${name}」到当前聊天`, 'ok');
       await refreshPhone();
+    } catch (err) {
+      showToast(`添加失败：${err instanceof Error ? err.message : String(err)}`, 'err');
     } finally {
       btnConfirmEnroll.disabled = false;
     }
   });
 
-  const doQuickEnrollCurrent = async (btn) => {
+  const runDialogueScan = async (btn) => {
     btn.disabled = true;
+    const orig = btn.textContent;
+    btn.textContent = '⏳ 正在扫描对话…';
     try {
-      await controller.enrollCurrentCharacter({ readWorldInfo: true });
-      setView('home');
+      const res = await controller.runPostTurnEvaluation();
+      showToast(res?.message || '扫描完成', res?.ok ? 'ok' : 'err');
       await refreshPhone();
+    } catch (err) {
+      showToast(`扫描失败：${err instanceof Error ? err.message : String(err)}`, 'err');
     } finally {
+      btn.textContent = orig;
       btn.disabled = false;
     }
   };
-  bindMobileSafeTap(btnQuickReadCurrent, () => doQuickEnrollCurrent(btnQuickReadCurrent));
-  bindMobileSafeTap(quickReadBanner, () => doQuickEnrollCurrent(quickReadBanner));
+  bindMobileSafeTap(btnScanDialogue, () => runDialogueScan(btnScanDialogue));
+  bindMobileSafeTap(btnEmptyScan, () => runDialogueScan(btnEmptyScan));
 
   bindMobileSafeTap(btnNavDelete, async () => {
     if (!selectedCharKey) return;
@@ -1664,22 +1838,26 @@ export function mountFloatingModal(controller) {
     selectedCharKey = null;
     draftProfile = null;
     setView('home');
+    showToast('已从当前聊天移除该人物档案', 'ok');
     await refreshPhone();
   });
 
   chkCharLock.addEventListener('change', async () => {
     if (!selectedCharKey) return;
     await controller.toggleCharacterManualLock(selectedCharKey, Boolean(chkCharLock.checked));
+    showToast(chkCharLock.checked ? '已开启纯手动锁定' : '已恢复 AI 自动演化', 'ok');
     await refreshPhone();
   });
   bindMobileSafeTap(btnInjectNow, async () => {
     if (!selectedCharKey) return;
     await controller.applyManualInjectionNow(selectedCharKey);
+    showToast('已立即写入下一句心理指令', 'ok');
     await refreshPhone();
   });
   bindMobileSafeTap(btnUnlockAll, async () => {
     if (!selectedCharKey) return;
     await controller.unlockAllLocks(selectedCharKey);
+    showToast('已解除全部字段锁定', 'ok');
     await refreshPhone();
   });
 

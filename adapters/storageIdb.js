@@ -11,14 +11,19 @@ import {
   isPlainObject,
   normalizeCharacterKey,
   normalizeCharacterProfile,
+  normalizeChatKey,
   normalizeSettings,
 } from '../core/schema.js';
 
 const DB_NAME = 'PsycheAtlasDB';
-const DB_VERSION = 1;
-const STORE_CHARACTERS = 'characters';
+const DB_VERSION = 2;
+const STORE_CHARACTERS = 'chat_characters';
 const STORE_SETTINGS = 'settings';
 const SETTINGS_KEY = 'global_settings';
+
+function makeStorageKey(chatKey, characterKey) {
+  return `${normalizeChatKey(chatKey)}::${normalizeCharacterKey(characterKey)}`;
+}
 
 function cloneJson(v) {
   return JSON.parse(JSON.stringify(v));
@@ -51,7 +56,8 @@ export function createAtlasStorage() {
           req.onupgradeneeded = () => {
             const db = req.result;
             if (!db.objectStoreNames.contains(STORE_CHARACTERS)) {
-              db.createObjectStore(STORE_CHARACTERS, { keyPath: 'characterKey' });
+              const store = db.createObjectStore(STORE_CHARACTERS, { keyPath: 'storageKey' });
+              store.createIndex('chatKey', 'chatKey', { unique: false });
             }
             if (!db.objectStoreNames.contains(STORE_SETTINGS)) {
               db.createObjectStore(STORE_SETTINGS, { keyPath: 'id' });
@@ -99,37 +105,42 @@ export function createAtlasStorage() {
     });
   }
 
-  async function hasCharacterProfile(characterKey) {
+  async function hasCharacterProfile(characterKey, chatKey = 'default_chat') {
+    const ck = normalizeChatKey(chatKey);
     const key = normalizeCharacterKey(characterKey);
+    const sk = makeStorageKey(ck, key);
     const db = await getDb();
     if (db !== null) {
       try {
-        const rec = await runTx(db, STORE_CHARACTERS, 'readonly', (s) => s.get(key));
+        const rec = await runTx(db, STORE_CHARACTERS, 'readonly', (s) => s.get(sk));
         return Boolean(rec && isPlainObject(rec));
       } catch {
         idbDisabled = true;
       }
     }
-    return memCharacters.has(key);
+    return memCharacters.has(sk);
   }
 
   async function getCharacterProfile(characterKey, meta = {}) {
+    const ck = normalizeChatKey(meta?.chatKey);
     const key = normalizeCharacterKey(characterKey);
+    const sk = makeStorageKey(ck, key);
     const db = await getDb();
     let rec = null;
     if (db !== null) {
       try {
-        rec = await runTx(db, STORE_CHARACTERS, 'readonly', (s) => s.get(key));
+        rec = await runTx(db, STORE_CHARACTERS, 'readonly', (s) => s.get(sk));
       } catch {
         idbDisabled = true;
-        rec = memCharacters.get(key) || null;
+        rec = memCharacters.get(sk) || null;
       }
     } else {
-      rec = memCharacters.get(key) || null;
+      rec = memCharacters.get(sk) || null;
     }
 
     if (isPlainObject(rec) && isPlainObject(rec.profile)) {
       return normalizeCharacterProfile(rec.profile, {
+        chatKey: ck,
         characterKey: key,
         characterName: meta?.characterName,
         characterId: meta?.characterId,
@@ -137,6 +148,7 @@ export function createAtlasStorage() {
       });
     }
     return createDefaultCharacterProfile({
+      chatKey: ck,
       characterKey: key,
       characterName: meta?.characterName || key,
       characterId: meta?.characterId || key,
@@ -144,10 +156,14 @@ export function createAtlasStorage() {
     });
   }
 
-  async function saveCharacterProfile(characterKey, profile) {
+  async function saveCharacterProfile(characterKey, profile, chatKeyOverride = null) {
+    const ck = normalizeChatKey(chatKeyOverride || profile?.chatKey);
     const key = normalizeCharacterKey(characterKey);
-    const normalized = normalizeCharacterProfile(profile, { characterKey: key });
+    const sk = makeStorageKey(ck, key);
+    const normalized = normalizeCharacterProfile(profile, { chatKey: ck, characterKey: key });
     const record = {
+      storageKey: sk,
+      chatKey: ck,
       characterKey: key,
       updatedAt: normalized.meta.updatedAt,
       profile: cloneJson(normalized),
@@ -158,30 +174,32 @@ export function createAtlasStorage() {
         await runTx(db, STORE_CHARACTERS, 'readwrite', (s) => s.put(record));
       } catch {
         idbDisabled = true;
-        memCharacters.set(key, record);
+        memCharacters.set(sk, record);
       }
     } else {
-      memCharacters.set(key, record);
+      memCharacters.set(sk, record);
     }
     return normalized;
   }
 
-  async function deleteCharacterProfile(characterKey) {
+  async function deleteCharacterProfile(characterKey, chatKey = 'default_chat') {
+    const ck = normalizeChatKey(chatKey);
     const key = normalizeCharacterKey(characterKey);
+    const sk = makeStorageKey(ck, key);
     const db = await getDb();
     if (db !== null) {
       try {
-        await runTx(db, STORE_CHARACTERS, 'readwrite', (s) => s.delete(key));
+        await runTx(db, STORE_CHARACTERS, 'readwrite', (s) => s.delete(sk));
       } catch {
         idbDisabled = true;
-        memCharacters.delete(key);
+        memCharacters.delete(sk);
       }
     } else {
-      memCharacters.delete(key);
+      memCharacters.delete(sk);
     }
   }
 
-  async function listAllCharacters() {
+  async function listAllCharacters(chatKeyFilter = null) {
     const db = await getDb();
     /** @type {any[]} */
     let rows = [];
@@ -196,9 +214,16 @@ export function createAtlasStorage() {
       rows = Array.from(memCharacters.values());
     }
 
+    const wantChat = chatKeyFilter ? normalizeChatKey(chatKeyFilter) : null;
     return rows
       .filter((r) => isPlainObject(r) && isPlainObject(r.profile))
-      .map((r) => normalizeCharacterProfile(r.profile, { characterKey: r.characterKey }))
+      .filter((r) => (!wantChat ? true : normalizeChatKey(r.chatKey || r.profile?.chatKey) === wantChat))
+      .map((r) =>
+        normalizeCharacterProfile(r.profile, {
+          chatKey: r.chatKey || r.profile?.chatKey,
+          characterKey: r.characterKey,
+        }),
+      )
       .sort((a, b) => (b.meta.updatedAt || 0) - (a.meta.updatedAt || 0));
   }
 
@@ -270,7 +295,7 @@ export function createAtlasStorage() {
     for (const item of parsed.characters) {
       if (!isPlainObject(item)) continue;
       const norm = normalizeCharacterProfile(item);
-      await saveCharacterProfile(norm.characterKey, norm);
+      await saveCharacterProfile(norm.characterKey, norm, norm.chatKey);
       count += 1;
     }
     if (isPlainObject(parsed.settings)) {

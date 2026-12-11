@@ -590,10 +590,17 @@ export function normalizeHistoryEntry(raw, fallbackNow) {
   };
 }
 
+/** @param {unknown} raw */
+export function normalizeChatKey(raw) {
+  const s = typeof raw === 'string' ? raw.trim() : typeof raw === 'number' ? String(raw) : '';
+  const cleaned = s.replace(/[\r\n\t\x00-\x1f]+/g, ' ').replace(/\s+/g, ' ').trim();
+  return cleaned ? cleaned.slice(0, 160) : 'default_chat';
+}
+
 /**
  * 归一化单个角色的完整五层心理学 + LOTS 档案（纯函数，不修改入参）。
  * @param {unknown} raw
- * @param {{ now?: number, characterKey?: string, characterName?: string, characterId?: string }} [options={}]
+ * @param {{ now?: number, chatKey?: string, characterKey?: string, characterName?: string, characterId?: string }} [options={}]
  */
 export function normalizeCharacterProfile(raw, options = {}) {
   const now =
@@ -601,6 +608,8 @@ export function normalizeCharacterProfile(raw, options = {}) {
       ? Math.floor(options.now)
       : Date.now();
   const src = isPlainObject(raw) ? raw : {};
+
+  const chatKey = normalizeChatKey(options?.chatKey || src.chatKey);
 
   const characterName =
     (typeof src.characterName === 'string' && src.characterName.trim()) ||
@@ -634,6 +643,7 @@ export function normalizeCharacterProfile(raw, options = {}) {
 
   return {
     schemaVersion: ATLAS_SCHEMA_VERSION,
+    chatKey,
     characterKey,
     characterId,
     characterName,
@@ -682,7 +692,7 @@ export function normalizeSettings(raw) {
   return {
     schemaVersion: ATLAS_SCHEMA_VERSION,
     enabled: typeof src.enabled === 'boolean' ? src.enabled : true,
-    showFloatingHud: typeof src.showFloatingHud === 'boolean' ? src.showFloatingHud : false,
+    showFloatingHud: typeof src.showFloatingHud === 'boolean' ? src.showFloatingHud : true,
     autoEvaluateOnMessage: typeof src.autoEvaluateOnMessage === 'boolean' ? src.autoEvaluateOnMessage : true,
     autoEnrollOnChat: typeof src.autoEnrollOnChat === 'boolean' ? src.autoEnrollOnChat : true,
     maxPromptChars: Math.round(clamp(src.maxPromptChars, 400, 3200, 1350)),

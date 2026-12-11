@@ -4,7 +4,7 @@
  * 角色绑定世界书与内嵌 character_book，按人物名与别名精准比对匹配条目。
  */
 
-import { isPlainObject, normalizeCharacterKey } from '../core/schema.js';
+import { isPlainObject, normalizeCharacterKey, normalizeChatKey } from '../core/schema.js';
 
 const EXTENSION_PROMPT_KEY = 'psycheatlas_director';
 
@@ -19,6 +19,73 @@ export function getSTContext() {
     // ignore
   }
   return null;
+}
+
+/**
+ * 参照 st-yuzi-phone chat-identity.js 稳定解析当前聊天会话标识（自动识别当前在哪个聊天里，不读取角色卡到 UI）。
+ * @returns {{ chatKey: string, rawChatId: string, hasActiveChat: boolean }}
+ */
+export function getCurrentChatIdentity() {
+  const ctx = getSTContext();
+  let rawChatId = '';
+  try {
+    const fnRes = typeof ctx?.getCurrentChatId === 'function' ? ctx.getCurrentChatId() : '';
+    if (typeof fnRes === 'string' && fnRes.trim()) rawChatId = fnRes.trim();
+  } catch {
+    // ignore
+  }
+  if (!rawChatId && ctx) {
+    for (const k of ['chatId', 'chat_id', 'chat_file']) {
+      if (typeof ctx[k] === 'string' && ctx[k].trim()) {
+        rawChatId = ctx[k].trim();
+        break;
+      }
+    }
+  }
+  if (!rawChatId && typeof globalThis !== 'undefined' && globalThis.TavernHelper) {
+    for (const k of ['chatId', 'chat_id', 'currentChatId']) {
+      const v = globalThis.TavernHelper[k];
+      if (typeof v === 'string' && v.trim()) {
+        rawChatId = v.trim();
+        break;
+      }
+    }
+  }
+
+  const groupId = typeof ctx?.groupId === 'string' && ctx.groupId.trim()
+    ? ctx.groupId.trim()
+    : typeof ctx?.group_id === 'string' && ctx.group_id.trim()
+      ? ctx.group_id.trim()
+      : '';
+  const charList = Array.isArray(ctx?.characters) ? ctx.characters : [];
+  const charIdx = ctx?.characterId;
+  const charObj = charIdx !== undefined && charIdx !== null && charList[charIdx] ? charList[charIdx] : null;
+  const hostScope = groupId
+    ? `grp:${groupId}`
+    : typeof charObj?.avatar === 'string' && charObj.avatar.trim()
+      ? `chr:${charObj.avatar.trim()}`
+      : charIdx !== undefined && charIdx !== null && String(charIdx).trim()
+        ? `chr:${String(charIdx).trim()}`
+        : '';
+
+  if (!rawChatId) {
+    return {
+      chatKey: 'default_chat',
+      rawChatId: '',
+      hasActiveChat: false,
+    };
+  }
+
+  const composite = hostScope && !rawChatId.includes('::') ? `${hostScope}::${rawChatId}` : rawChatId;
+  return {
+    chatKey: normalizeChatKey(composite),
+    rawChatId,
+    hasActiveChat: true,
+  };
+}
+
+export function getCurrentChatKey() {
+  return getCurrentChatIdentity().chatKey;
 }
 
 export function getActiveCharacterIdentity() {
@@ -90,7 +157,7 @@ export function getRecentMessages(limit = 8) {
   return out.reverse();
 }
 
-function normalizeRawWorldEntry(raw, bookName) {
+function normalizeRawWorldEntry(raw, bookName, mapKey = '') {
   if (!isPlainObject(raw)) return null;
   if (raw.disable === true || raw.enabled === false) return null;
   const content = typeof raw.content === 'string' ? raw.content.trim() : '';
@@ -118,7 +185,7 @@ function normalizeRawWorldEntry(raw, bookName) {
 
   return {
     bookName: String(bookName || '世界书'),
-    uid: String(raw.uid ?? raw.id ?? comment),
+    uid: String(raw.uid ?? raw.id ?? (mapKey || comment)),
     comment,
     keys,
     keysecondary,
@@ -127,50 +194,67 @@ function normalizeRawWorldEntry(raw, bookName) {
   };
 }
 
-function collectActiveWorldBookNames(ctx) {
-  /** @type {Set<string>} */
-  const names = new Set();
-  const addName = (v) => {
-    if (typeof v === 'string' && v.trim()) names.add(v.trim());
+function collectActiveWorldBookDescriptors(ctx) {
+  /** @type {Map<string, Set<string>>} */
+  const bookSources = new Map();
+  const addBook = (v, src) => {
+    if (typeof v !== 'string') return;
+    const name = v.trim();
+    if (!name) return;
+    if (!bookSources.has(name)) bookSources.set(name, new Set());
+    bookSources.get(name).add(src);
   };
-  const addList = (arr) => {
-    if (Array.isArray(arr)) arr.forEach(addName);
+  const addList = (arr, src) => {
+    if (Array.isArray(arr)) arr.forEach((v) => addBook(v, src));
   };
 
+  let hasAuthoritativeGlobal = false;
+  if (typeof globalThis !== 'undefined' && Array.isArray(globalThis.selected_world_info)) {
+    hasAuthoritativeGlobal = true;
+    addList(globalThis.selected_world_info, 'global');
+  }
   if (ctx) {
-    // 1. 全局已勾选世界书 (globalSelect / selected_world_info)
-    addList(ctx.world_info?.globalSelect);
-    addList(ctx.extensionSettings?.world_info?.globalSelect);
-    addList(ctx.selected_world_info);
-    // 2. 当前聊天绑定的世界书
-    addName(ctx.chatMetadata?.world_info);
-    addName(ctx.chat_metadata?.world_info);
-    // 3. 当前角色绑定的主/辅助世界书（可选补充，不强依赖角色卡）
+    if (Array.isArray(ctx.world_info?.globalSelect)) {
+      hasAuthoritativeGlobal = true;
+      addList(ctx.world_info.globalSelect, 'globalSelect');
+    } else if (Array.isArray(ctx.extensionSettings?.world_info?.globalSelect)) {
+      hasAuthoritativeGlobal = true;
+      addList(ctx.extensionSettings.world_info.globalSelect, 'extensionSettings');
+    }
+    if (Array.isArray(ctx.selected_world_info)) {
+      hasAuthoritativeGlobal = true;
+      addList(ctx.selected_world_info, 'ctxGlobal');
+    }
+    // 当前聊天绑定的世界书
+    addBook(ctx.chatMetadata?.world_info, 'chatMetadata');
+    addBook(ctx.chat_metadata?.world_info, 'chat_metadata');
+    // 宿主提供的外部关联世界书（不读取角色卡正文）
     const charList = Array.isArray(ctx.characters) ? ctx.characters : [];
     const curChar =
       ctx.characterId !== undefined && ctx.characterId !== null ? charList[ctx.characterId] : null;
-    addName(curChar?.data?.extensions?.world);
+    addBook(curChar?.data?.extensions?.world, 'boundWorld');
     const extraWorlds = ctx.extensionSettings?.world_info?.charLore;
     if (Array.isArray(extraWorlds) && curChar?.avatar) {
+      const avatarBase = curChar.avatar.replace(/\.[^.]+$/, '');
       for (const item of extraWorlds) {
-        if (item && item.name === curChar.avatar && Array.isArray(item.extraBooks)) {
-          addList(item.extraBooks);
+        if (
+          item &&
+          (item.name === curChar.avatar || item.name === avatarBase) &&
+          Array.isArray(item.extraBooks)
+        ) {
+          addList(item.extraBooks, 'extraBooks');
         }
       }
     }
   }
 
-  if (typeof globalThis !== 'undefined' && Array.isArray(globalThis.selected_world_info)) {
-    addList(globalThis.selected_world_info);
-  }
-
-  // 4. DOM 只读兜底：读取酒馆世界书多选框中当前已选中的世界书名
-  if (typeof document !== 'undefined') {
+  // DOM 兜底：仅当权威全局列表不可用时，读取 #world_info 选中项文本标签
+  if (!hasAuthoritativeGlobal && typeof document !== 'undefined') {
     try {
       const sel = document.getElementById('world_info');
       if (sel && 'selectedOptions' in sel) {
         for (const opt of Array.from(/** @type {HTMLSelectElement} */ (sel).selectedOptions || [])) {
-          addName(opt.textContent);
+          addBook(opt.textContent, 'dom');
         }
       }
     } catch {
@@ -178,26 +262,63 @@ function collectActiveWorldBookNames(ctx) {
     }
   }
 
-  return Array.from(names);
+  return Array.from(bookSources.entries()).map(([name, sources]) => ({
+    name,
+    sources: Array.from(sources),
+  }));
 }
 
-async function fetchWorldBookByName(ctx, bookName) {
+function withTimeout(promise, ms, label) {
+  return new Promise((resolve, reject) => {
+    const timer = setTimeout(() => reject(new Error(`${label} 超时 (${ms}ms)`)), ms);
+    Promise.resolve(promise).then(
+      (val) => {
+        clearTimeout(timer);
+        resolve(val);
+      },
+      (err) => {
+        clearTimeout(timer);
+        reject(err);
+      },
+    );
+  });
+}
+
+function unpackWorldEntries(data) {
+  if (!data) return [];
+  if (Array.isArray(data)) return data.map((raw, idx) => ({ raw, mapKey: String(idx) }));
+  if (Array.isArray(data.entries)) return data.entries.map((raw, idx) => ({ raw, mapKey: String(idx) }));
+  if (isPlainObject(data.entries)) {
+    return Object.entries(data.entries).map(([k, raw]) => ({ raw, mapKey: k }));
+  }
+  return [];
+}
+
+async function fetchWorldBookWithDiagnostics(ctx, bookName) {
+  const attempted = [];
+
   // 途径 1：官方 SillyTavern.getContext().loadWorldInfo(name)
   if (ctx && typeof ctx.loadWorldInfo === 'function') {
+    attempted.push('ctx.loadWorldInfo');
     try {
-      const data = await ctx.loadWorldInfo(bookName);
-      if (data && isPlainObject(data.entries)) return Object.values(data.entries);
-      if (data && Array.isArray(data.entries)) return data.entries;
-    } catch {
+      const data = await withTimeout(ctx.loadWorldInfo(bookName), 5000, 'loadWorldInfo');
+      if (data && (isPlainObject(data.entries) || Array.isArray(data.entries))) {
+        return { ok: true, loader: 'ctx.loadWorldInfo', attempted, items: unpackWorldEntries(data), error: null };
+      }
+    } catch (err) {
       // fallback
+      void err;
     }
   }
 
   // 途径 2：TavernHelper / JS-Slash-Runner（若用户安装了酒馆助手）
   if (typeof globalThis !== 'undefined' && typeof globalThis.TavernHelper?.getLorebookEntries === 'function') {
+    attempted.push('TavernHelper.getLorebookEntries');
     try {
-      const arr = await globalThis.TavernHelper.getLorebookEntries(bookName);
-      if (Array.isArray(arr)) return arr;
+      const arr = await withTimeout(globalThis.TavernHelper.getLorebookEntries(bookName), 5000, 'TavernHelper');
+      if (Array.isArray(arr)) {
+        return { ok: true, loader: 'TavernHelper', attempted, items: unpackWorldEntries(arr), error: null };
+      }
     } catch {
       // fallback
     }
@@ -205,76 +326,136 @@ async function fetchWorldBookByName(ctx, bookName) {
 
   // 途径 3：官方后端接口 POST /api/worldinfo/get（仅浏览器 HTTP 环境）
   if (typeof window !== 'undefined' && typeof fetch === 'function') {
+    attempted.push('/api/worldinfo/get');
     try {
       const headers =
         ctx && typeof ctx.getRequestHeaders === 'function'
           ? ctx.getRequestHeaders()
           : { 'Content-Type': 'application/json' };
-      const resp = await fetch('/api/worldinfo/get', {
-        method: 'POST',
-        headers,
-        body: JSON.stringify({ name: bookName }),
-      });
+      const resp = await withTimeout(
+        fetch('/api/worldinfo/get', {
+          method: 'POST',
+          headers,
+          body: JSON.stringify({ name: bookName }),
+        }),
+        5000,
+        '/api/worldinfo/get',
+      );
       if (resp.ok) {
         const data = await resp.json();
-        if (data && isPlainObject(data.entries)) return Object.values(data.entries);
-        if (data && Array.isArray(data.entries)) return data.entries;
+        return { ok: true, loader: '/api/worldinfo/get', attempted, items: unpackWorldEntries(data), error: null };
       }
-    } catch {
-      // ignore
+      return { ok: false, loader: null, attempted, items: [], error: `HTTP ${resp.status}` };
+    } catch (err) {
+      return {
+        ok: false,
+        loader: null,
+        attempted,
+        items: [],
+        error: err instanceof Error ? err.message : String(err),
+      };
     }
   }
 
-  return [];
+  return { ok: false, loader: null, attempted, items: [], error: '无可用世界书读取通道' };
 }
 
 /**
- * 聚合读取酒馆中当前全部可用世界书条目（全局世界书 + 聊天绑定世界书 + 角色绑定/内嵌世界书），
- * 完全不依赖单一角色卡！
+ * 聚合读取酒馆中当前全部可用世界书条目（全局世界书 + 聊天绑定世界书 + 外部关联世界书），
+ * 完全不依赖角色卡正文，并返回可观测的索引诊断信息。
  */
-export async function loadAllActiveWorldInfoEntries() {
+export async function inspectWorldInfo(options = {}) {
   const ctx = getSTContext();
+  const chatIdentity = getCurrentChatIdentity();
   /** @type {Array<{ bookName: string, uid: string, comment: string, keys: string[], keysecondary: string[], content: string, constant: boolean }>} */
   const allEntries = [];
   const seenKey = new Set();
+  const booksReport = [];
 
-  const pushNormalized = (raw, bookName) => {
-    const norm = normalizeRawWorldEntry(raw, bookName);
-    if (!norm) return;
-    const sig = `${norm.bookName}::${norm.uid}::${norm.content.slice(0, 40)}`;
-    if (seenKey.has(sig)) return;
+  const pushNormalized = (raw, bookName, mapKey) => {
+    const norm = normalizeRawWorldEntry(raw, bookName, mapKey);
+    if (!norm) return false;
+    const sig = `${norm.bookName}::${norm.uid}`;
+    if (seenKey.has(sig)) return false;
     seenKey.add(sig);
     allEntries.push(norm);
+    return true;
   };
 
-  // 1. 加载全部外部激活世界书
-  const bookNames = collectActiveWorldBookNames(ctx);
-  if (bookNames.length > 0) {
-    const fetchedList = await Promise.all(bookNames.map((bn) => fetchWorldBookByName(ctx, bn)));
-    for (let i = 0; i < bookNames.length; i += 1) {
-      for (const raw of fetchedList[i]) {
-        pushNormalized(raw, bookNames[i]);
+  const descriptors = collectActiveWorldBookDescriptors(ctx);
+  if (descriptors.length > 0) {
+    const results = await Promise.all(
+      descriptors.map((desc) => fetchWorldBookWithDiagnostics(ctx, desc.name)),
+    );
+    for (let i = 0; i < descriptors.length; i += 1) {
+      const desc = descriptors[i];
+      const res = results[i];
+      let accepted = 0;
+      for (const item of res.items) {
+        if (pushNormalized(item.raw, desc.name, item.mapKey)) accepted += 1;
       }
+      booksReport.push({
+        name: desc.name,
+        sources: desc.sources,
+        ok: res.ok,
+        loader: res.loader,
+        rawCount: res.items.length,
+        acceptedCount: accepted,
+        error: res.error,
+      });
     }
   }
 
-  // 2. 兼容收集当前会话内嵌的 character_book 条目（即使角色卡是世界观卡，里面的 NPC 词条也能被比对到！）
+  // 兼容：若当前角色卡带内嵌 character_book（仅世界书词条，不读角色卡 description/personality）
   if (ctx) {
     const charList = Array.isArray(ctx.characters) ? ctx.characters : [];
     const curChar =
       ctx.characterId !== undefined && ctx.characterId !== null ? charList[ctx.characterId] : null;
     const charBook = curChar?.data?.character_book || curChar?.character_book;
-    const embedded = Array.isArray(charBook?.entries)
-      ? charBook.entries
-      : isPlainObject(charBook?.entries)
-        ? Object.values(charBook.entries)
-        : [];
-    for (const raw of embedded) {
-      pushNormalized(raw, charBook?.name || '内嵌世界书');
+    const embeddedItems = unpackWorldEntries(charBook);
+    if (embeddedItems.length > 0) {
+      const bookName = charBook?.name || '内嵌世界书';
+      let accepted = 0;
+      for (const item of embeddedItems) {
+        if (pushNormalized(item.raw, bookName, item.mapKey)) accepted += 1;
+      }
+      booksReport.push({
+        name: bookName,
+        sources: ['embedded_book'],
+        ok: true,
+        loader: 'character_book',
+        rawCount: embeddedItems.length,
+        acceptedCount: accepted,
+        error: null,
+      });
     }
   }
 
-  return allEntries;
+  const charName = typeof options?.characterName === 'string' ? options.characterName.trim() : '';
+  const matchInfo = charName
+    ? findWorldInfoForCharacter(charName, allEntries, Array.isArray(options?.aliases) ? options.aliases : [])
+    : null;
+
+  const status =
+    booksReport.length === 0
+      ? '未检测到已启用的世界书（请在酒馆世界书面板勾选至少一本世界书）'
+      : allEntries.length === 0
+        ? `检测到 ${booksReport.length} 本世界书，但未读取到启用词条`
+        : `已索引 ${booksReport.length} 本世界书，共 ${allEntries.length} 条启用词条`;
+
+  return {
+    chatKey: chatIdentity.chatKey,
+    status,
+    books: booksReport,
+    totalEntries: allEntries.length,
+    entries: allEntries,
+    matches: matchInfo ? matchInfo.matchedEntries.map((e) => ({ bookName: e.bookName, uid: e.uid, comment: e.comment })) : [],
+  };
+}
+
+export async function loadAllActiveWorldInfoEntries() {
+  const report = await inspectWorldInfo();
+  return report.entries;
 }
 
 /**
@@ -284,9 +465,13 @@ export async function loadAllActiveWorldInfoEntries() {
  * @param {string[]} [aliases=[]]
  */
 export function findWorldInfoForCharacter(characterName, allEntries, aliases = []) {
-  const names = [characterName, ...(Array.isArray(aliases) ? aliases : [])]
-    .map((s) => (typeof s === 'string' ? s.trim().toLowerCase() : ''))
-    .filter((s) => s.length >= 2);
+  const names = Array.from(
+    new Set(
+      [characterName, ...(Array.isArray(aliases) ? aliases : [])]
+        .map((s) => (typeof s === 'string' ? s.trim().toLowerCase() : ''))
+        .filter((s) => s.length >= 1),
+    ),
+  );
   if (names.length === 0 || !Array.isArray(allEntries) || allEntries.length === 0) {
     return { matchedEntries: [], combinedLoreText: '', matchedBooks: [] };
   }
@@ -300,10 +485,14 @@ export function findWorldInfoForCharacter(characterName, allEntries, aliases = [
 
     let score = 0;
     for (const nm of names) {
-      if (keysLow.some((k) => k === nm || k.includes(nm) || nm.includes(k))) score += 5;
-      if (commentLow.includes(nm)) score += 4;
-      if (secLow.some((k) => k === nm || k.includes(nm))) score += 2;
-      if (contentLow.includes(nm)) score += 1;
+      if (keysLow.some((k) => k === nm)) score += 8;
+      else if (nm.length >= 2 && keysLow.some((k) => k.includes(nm))) score += 5;
+
+      if (commentLow === nm) score += 6;
+      else if (nm.length >= 2 && commentLow.includes(nm)) score += 4;
+
+      if (secLow.some((k) => k === nm || (nm.length >= 2 && k.includes(nm)))) score += 2;
+      if (nm.length >= 2 && contentLow.includes(nm)) score += 1;
     }
     if (score > 0) {
       scored.push({ entry, score });
@@ -322,11 +511,9 @@ export function findWorldInfoForCharacter(characterName, allEntries, aliases = [
 }
 
 /**
- * 综合比对世界书（主）与可选角色卡（辅）读取指定人物设定文本：
- * 即使该人物在角色卡中完全不存在，也能单靠世界书完整提取设定！
+ * 纯世界书比对读取指定人物设定文本（绝不读取酒馆角色卡 description/personality/scenario）。
  */
 export async function readCharacterLoreText(options = {}) {
-  const ctx = getSTContext();
   const targetName = typeof options.characterName === 'string' ? options.characterName.trim() : '';
   const targetKey = typeof options.characterKey === 'string' ? options.characterKey.trim() : '';
   const aliases = Array.isArray(options.aliases) ? options.aliases : [];
@@ -335,37 +522,12 @@ export async function readCharacterLoreText(options = {}) {
   const queryName = targetName || targetKey;
   const worldMatch = findWorldInfoForCharacter(queryName, allWorldEntries, aliases);
 
-  const parts = [];
-  if (worldMatch.combinedLoreText) {
-    parts.push(worldMatch.combinedLoreText);
-  }
-
-  // 仅当目标人物名与当前某个角色卡本身匹配时，顺带补充该角色卡基础描述（绝不强绑角色卡）
-  if (ctx) {
-    const charList = Array.isArray(ctx.characters) ? ctx.characters : [];
-    const wantLow = queryName.toLowerCase();
-    const matchedCard =
-      charList.find(
-        (c) =>
-          (typeof c?.avatar === 'string' && c.avatar.toLowerCase() === wantLow) ||
-          (typeof c?.name === 'string' && c.name.toLowerCase() === wantLow),
-      ) || null;
-
-    if (matchedCard) {
-      const pushField = (label, val) => {
-        if (typeof val === 'string' && val.trim()) parts.push(`【${label}】\n${val.trim()}`);
-      };
-      pushField('角色描述', matchedCard.description || matchedCard.data?.description);
-      pushField('性格设定', matchedCard.personality || matchedCard.data?.personality);
-      pushField('场景背景', matchedCard.scenario || matchedCard.data?.scenario);
-    }
-  }
-
   return {
     characterName: queryName,
-    rawText: parts.join('\n\n').slice(0, 9000),
+    rawText: worldMatch.combinedLoreText.slice(0, 9000),
     matchedWorldCount: worldMatch.matchedEntries.length,
     matchedBooks: worldMatch.matchedBooks,
+    totalWorldEntries: allWorldEntries.length,
   };
 }
 

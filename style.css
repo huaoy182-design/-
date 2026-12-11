@@ -49,43 +49,127 @@
   gap: 8px;
 }
 
-/* 可选悬浮胶囊（默认关闭，用户可在小手机设置中手动开启） */
-.pa-fab-shell {
-  display: inline-flex;
-  align-items: stretch;
-  border-radius: 999px;
-  overflow: hidden;
+/* 高对比度可拖拽圆形悬浮图标（参照 st-yuzi-phone toggle-button.js 实现） */
+.pa-fab-root {
+  position: relative;
+  z-index: 10000;
 }
 
-.pa-fab-grip {
+.pa-fab-orb {
+  position: fixed;
+  z-index: 10001;
+  width: 52px;
+  height: 52px;
+  min-width: 52px;
+  min-height: 52px;
+  padding: 0;
+  margin: 0;
+  border-radius: 50%;
+  border: 2px solid rgba(255, 255, 255, 0.85);
+  background: linear-gradient(135deg, #6366f1 0%, #3b82f6 52%, #06b6d4 100%);
+  color: #ffffff;
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  padding: 0 7px 0 10px;
-  color: rgba(203, 213, 225, 0.78);
-  font-size: 13px;
-  cursor: grab;
+  cursor: pointer;
   touch-action: none;
   user-select: none;
-  border-right: 1px solid rgba(148, 163, 184, 0.22);
+  -webkit-user-select: none;
+  -webkit-tap-highlight-color: transparent;
+  box-shadow:
+    0 8px 24px rgba(59, 130, 246, 0.55),
+    0 0 0 3px rgba(99, 102, 241, 0.28),
+    inset 0 1px 2px rgba(255, 255, 255, 0.55);
+  transition: transform 0.16s ease, box-shadow 0.18s ease, opacity 0.16s ease;
 }
 
-.pa-fab-open {
-  -webkit-appearance: none;
-  appearance: none;
-  border: none;
-  background: transparent;
-  color: #f8fafc;
+.pa-fab-orb:not(.pa-dragging):hover {
+  transform: scale(1.06);
+  box-shadow:
+    0 12px 30px rgba(59, 130, 246, 0.68),
+    0 0 0 4px rgba(6, 182, 212, 0.35),
+    inset 0 1px 2px rgba(255, 255, 255, 0.7);
+}
+
+.pa-fab-orb:not(.pa-dragging):active,
+.pa-fab-orb.pa-active:not(.pa-dragging) {
+  transform: scale(0.95);
+}
+
+.pa-fab-orb.pa-dragging {
+  opacity: 0.9;
+  transform: none;
+}
+
+.pa-fab-orb-svg {
+  width: 28px;
+  height: 28px;
+  display: block;
+  pointer-events: none;
+}
+
+.pa-fab-orb-badge {
+  position: absolute;
+  top: -3px;
+  right: -3px;
+  min-width: 19px;
+  height: 19px;
+  padding: 0 5px;
+  border-radius: 999px;
+  background: #f43f5e;
+  border: 1.5px solid #ffffff;
+  color: #ffffff;
+  font-size: 10px;
+  font-weight: 800;
+  line-height: 16px;
+  text-align: center;
+  pointer-events: none;
+  box-shadow: 0 2px 6px rgba(0, 0, 0, 0.4);
+}
+
+.pa-tap {
+  touch-action: manipulation;
+  -webkit-tap-highlight-color: transparent;
+}
+
+.pa-toast {
+  margin: 0 16px 4px;
+  padding: 7px 11px;
+  border-radius: 10px;
+  font-size: 12px;
+  line-height: 1.4;
+  background: rgba(30, 41, 59, 0.92);
+  border: 1px solid rgba(148, 163, 184, 0.28);
+  color: #e2e8f0;
+  flex-shrink: 0;
+}
+
+.pa-toast-ok {
+  background: rgba(16, 185, 129, 0.16);
+  border-color: rgba(52, 211, 153, 0.45);
+  color: #a7f3d0;
+}
+
+.pa-toast-err {
+  background: rgba(244, 63, 94, 0.16);
+  border-color: rgba(251, 113, 133, 0.45);
+  color: #fecdd3;
+}
+
+.pa-chat-pill {
   display: inline-flex;
   align-items: center;
   gap: 6px;
-  min-height: 40px;
-  padding: 6px 13px 6px 9px;
-  font-size: 12px;
-  font-weight: 700;
-  cursor: pointer;
-  touch-action: manipulation;
-  user-select: none;
+  padding: 4px 10px;
+  border-radius: 999px;
+  background: rgba(99, 102, 241, 0.14);
+  border: 1px solid rgba(129, 140, 248, 0.3);
+  color: #c7d2fe;
+  font-size: 11px;
+  font-weight: 600;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
   white-space: nowrap;
 }
 

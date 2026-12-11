@@ -49,27 +49,29 @@ import {
 import {
   bindSTEvents,
   findWorldInfoForCharacter,
-  getActiveCharacterIdentity,
+  getCurrentChatIdentity,
+  getCurrentChatKey,
   getRecentMessages,
   getSTExtensionContainer,
   injectDirectorPrompt,
-  listAvailableSTCharacters,
+  inspectWorldInfo as inspectSTWorldInfo,
   loadAllActiveWorldInfoEntries,
   readCharacterLoreText,
 } from './adapters/stBridge.js';
-import { forceOpenAndResetModal, mountFloatingModal } from './ui/floatingModal.js';
+import { forceOpenAndResetModal, mountFloatingModal, resetFloatingOrbPosition } from './ui/floatingModal.js';
 import { mountSettingsDrawer } from './ui/settingsDrawer.js';
 
-const UI_VERSION = '1.2.0';
+const UI_VERSION = '1.3.0';
 
 const runtime = {
   initialized: false,
   settingsLoaded: false,
   settings: createDefaultSettings(),
+  currentChatKey: 'default_chat',
   activeCharacterKey: null,
   activeProfile: null,
   lastInjectedPrompt: '',
-  statusMessage: 'PsycheAtlas 心象图谱已就绪（初始角色名录为空）',
+  statusMessage: 'PsycheAtlas 心象图谱已就绪（按当前聊天自动隔离，初始名录为空）',
   lastError: null,
   /** @type {Promise<any>} */
   serialQueue: Promise.resolve(),
@@ -122,12 +124,15 @@ function notifyListeners() {
 }
 
 export function getRuntimeSnapshot() {
+  const chatIdentity = getCurrentChatIdentity();
+  runtime.currentChatKey = chatIdentity.chatKey;
   return {
     initialized: runtime.initialized,
     settings: normalizeSettings(runtime.settings),
+    chatKey: chatIdentity.chatKey,
+    chatIdentity,
     activeCharacterKey: runtime.activeCharacterKey,
     activeProfile: runtime.activeProfile ? normalizeCharacterProfile(runtime.activeProfile) : null,
-    detectedIdentity: getActiveCharacterIdentity(),
     lastInjectedPrompt: runtime.lastInjectedPrompt,
     statusMessage: runtime.statusMessage,
     lastError: runtime.lastError,
@@ -141,7 +146,9 @@ export function subscribe(listener) {
 }
 
 function syncLiveInjectionIfActive(savedProfile) {
-  if (!savedProfile || runtime.activeCharacterKey !== savedProfile.characterKey) return;
+  if (!savedProfile) return;
+  const curChatKey = getCurrentChatKey();
+  if (savedProfile.chatKey !== curChatKey || runtime.activeCharacterKey !== savedProfile.characterKey) return;
   runtime.activeProfile = savedProfile;
   if (!runtime.settings.enabled) {
     injectDirectorPrompt('', 1);
@@ -158,26 +165,37 @@ function syncLiveInjectionIfActive(savedProfile) {
 }
 
 /**
- * 比对酒馆全部已启用世界书（及可选角色卡/对话摘录），为指定人物完善五层现代心理学画像（不依赖角色卡）。
+ * 校验候选新角色是否确实在当前对话正文中出场（严禁把未出场的角色卡或无关世界书人物擅自写入名录）。
+ */
+function isCandidateEvidencedInDialogue(cand, messages) {
+  const name = typeof cand?.name === 'string' ? cand.name.trim() : '';
+  if (!name) return false;
+  const aliases = Array.isArray(cand?.aliases) ? cand.aliases.filter((a) => typeof a === 'string' && a.trim()) : [];
+  const needles = [name, ...aliases].map((s) => s.toLowerCase());
+  const dialogueText = (Array.isArray(messages) ? messages : [])
+    .map((m) => String(m?.content || ''))
+    .join('\n')
+    .toLowerCase();
+  if (!dialogueText) return false;
+  return needles.some((n) => n.length >= 1 && dialogueText.includes(n));
+}
+
+/**
+ * 纯世界书比对：为指定人物完善五层现代心理学画像（绝不读取酒馆角色卡正文）。
  * @param {string | null} [characterKeyOverride]
  * @param {boolean} [force=false]
- * @param {{ aliases?: string[], dialogueExcerpt?: string }} [extraContext={}]
+ * @param {{ aliases?: string[], dialogueExcerpt?: string, chatKey?: string }} [extraContext={}]
  */
 export async function bootstrapCharacter(characterKeyOverride = null, force = false, extraContext = {}) {
-  const identity = getActiveCharacterIdentity();
-  const targetKey = normalizeCharacterKey(
-    characterKeyOverride || runtime.activeCharacterKey || identity?.characterKey || '',
-  );
+  const chatKey = extraContext?.chatKey || getCurrentChatKey();
+  const targetKey = normalizeCharacterKey(characterKeyOverride || runtime.activeCharacterKey || '');
   if (!targetKey || targetKey === 'default_character') {
     return { ok: false, message: '未选中有效人物，无法比对世界书', profile: null };
   }
 
   return enqueueTask(async () => {
     const settings = await ensureSettings();
-    const profile = await getCharacterProfile(targetKey, {
-      characterName: identity?.characterKey === targetKey ? identity?.characterName : undefined,
-      characterId: identity?.characterKey === targetKey ? identity?.characterId : undefined,
-    });
+    const profile = await getCharacterProfile(targetKey, { chatKey });
 
     if (!force && profile.meta.bootstrappedAt !== null) {
       return { ok: true, skipped: true, message: '该人物已完成五层心理建档', profile };
@@ -195,12 +213,16 @@ export async function bootstrapCharacter(characterKeyOverride = null, force = fa
     const combinedText = [lore?.rawText || '', excerpt].filter(Boolean).join('\n\n').slice(0, 9000);
 
     if (!combinedText) {
-      const savedPlain = await saveCharacterProfile(targetKey, profile);
+      const savedPlain = await saveCharacterProfile(targetKey, profile, chatKey);
       syncLiveInjectionIfActive(savedPlain);
+      runtime.statusMessage =
+        lore?.totalWorldEntries === 0
+          ? `未检测到已启用的世界书（已保留「${profile.characterName}」默认档案）`
+          : `在 ${lore.totalWorldEntries} 条世界书中未检索到「${profile.characterName}」相关词条`;
       notifyListeners();
       return {
         ok: false,
-        message: `世界书中未检索到「${profile.characterName}」的匹配词条（已保留默认档案，可手动编辑）`,
+        message: runtime.statusMessage,
         profile: savedPlain,
       };
     }
@@ -228,11 +250,11 @@ export async function bootstrapCharacter(characterKeyOverride = null, force = fa
     }
 
     const merged = applyFiveLayerBootstrap(profile, payload, { now: nowMs, source });
-    const saved = await saveCharacterProfile(targetKey, merged);
+    const saved = await saveCharacterProfile(targetKey, merged, chatKey);
     syncLiveInjectionIfActive(saved);
     runtime.lastError = null;
     const bookInfo =
-      lore?.matchedWorldCount > 0 ? `命中 ${lore.matchedWorldCount} 条世界书` : '基于对话与背景';
+      lore?.matchedWorldCount > 0 ? `命中 ${lore.matchedWorldCount} 条世界书` : '基于出场对话';
     runtime.statusMessage = `已为「${saved.characterName}」完成五层建档（${bookInfo} · ${source === 'ai' ? 'AI解析' : '本地提取'}）`;
     notifyListeners();
     return { ok: true, source, message: runtime.statusMessage, profile: saved };
@@ -240,111 +262,74 @@ export async function bootstrapCharacter(characterKeyOverride = null, force = fa
 }
 
 /**
- * 同步当前酒馆角色：默认仅加载已录入角色，绝不在初始页面擅自预建角色。
- * @param {{ enrollIfMissing?: boolean }} [options={}]
+ * 同步当前聊天会话：自动切换当前聊天隔离空间，清空旧会话缓存，绝不读取角色卡到界面！
  */
-export async function syncActiveCharacter(options = {}) {
+export async function syncCurrentChat() {
   try {
-    const enrollIfMissing = options?.enrollIfMissing === true;
-    const settings = await ensureSettings();
-    const identity = getActiveCharacterIdentity();
-    if (!identity) {
+    await ensureSettings();
+    const chatKey = getCurrentChatKey();
+    const changed = runtime.currentChatKey !== chatKey;
+    runtime.currentChatKey = chatKey;
+
+    if (changed) {
       runtime.activeCharacterKey = null;
       runtime.activeProfile = null;
       injectDirectorPrompt('', 1);
-      notifyListeners();
-      return null;
     }
 
-    const existed = await hasCharacterProfile(identity.characterKey);
-    if (!existed && !enrollIfMissing) {
-      runtime.activeCharacterKey = null;
-      runtime.activeProfile = null;
-      injectDirectorPrompt('', 1);
-      notifyListeners();
-      return null;
+    const chars = await listAllCharacters(chatKey);
+    if (runtime.activeCharacterKey) {
+      const stillExists = chars.find((c) => c.characterKey === runtime.activeCharacterKey) || null;
+      runtime.activeProfile = stillExists;
+      if (!stillExists) {
+        runtime.activeCharacterKey = null;
+        injectDirectorPrompt('', 1);
+      }
     }
-
-    let profile = await getCharacterProfile(identity.characterKey, {
-      characterName: identity.characterName,
-      characterId: identity.characterId,
-    });
-    if (!existed) {
-      profile = await saveCharacterProfile(identity.characterKey, profile);
-    }
-
-    runtime.activeCharacterKey = identity.characterKey;
-    runtime.activeProfile = profile;
     notifyListeners();
-
-    if (!existed && settings.enabled && settings.autoEnrollOnChat && profile.meta.bootstrappedAt === null) {
-      bootstrapCharacter(identity.characterKey, false).catch(() => {});
-    }
-    return profile;
+    return { chatKey, characters: chars };
   } catch (err) {
-    console.warn('[PsycheAtlas] syncActiveCharacter error:', err);
-    return null;
+    console.warn('[PsycheAtlas] syncCurrentChat error:', err);
+    return { chatKey: runtime.currentChatKey, characters: [] };
   }
 }
 
 /**
- * 一键录入当前正在聊天的角色，并可选立即从角色卡/世界书抽取五层画像。
- */
-export async function enrollCurrentCharacter(options = {}) {
-  const readWorldInfo = options?.readWorldInfo !== false;
-  const identity = getActiveCharacterIdentity();
-  if (!identity) {
-    return { ok: false, message: '当前未打开酒馆角色聊天，请手动输入角色名录入', profile: null };
-  }
-  const profile = await syncActiveCharacter({ enrollIfMissing: true });
-  if (!profile) return { ok: false, message: '录入失败', profile: null };
-  if (readWorldInfo) {
-    const res = await bootstrapCharacter(identity.characterKey, true);
-    if (res.profile) return { ok: true, message: res.message, profile: res.profile };
-  }
-  runtime.statusMessage = `已录入角色「${profile.characterName}」，点击角色卡片即可查看五层心理画像`;
-  notifyListeners();
-  return { ok: true, message: runtime.statusMessage, profile };
-}
-
-/**
- * 手动录入任意新角色档案。
+ * 手动录入任意新角色档案到当前聊天空间（可选仅比对世界书完善五层画像）。
  */
 export async function ensureCharacterProfile(characterKeyOrName, displayName = '', options = {}) {
+  const chatKey = options?.chatKey || getCurrentChatKey();
   const key = normalizeCharacterKey(characterKeyOrName || displayName);
   const profile = await getCharacterProfile(key, {
+    chatKey,
     characterName: displayName || key,
     characterId: key,
   });
-  let saved = await saveCharacterProfile(key, profile);
-  const identity = getActiveCharacterIdentity();
-  if (identity && identity.characterKey === saved.characterKey) {
-    runtime.activeCharacterKey = saved.characterKey;
-    runtime.activeProfile = saved;
-  }
+  let saved = await saveCharacterProfile(key, profile, chatKey);
   if (options?.readWorldInfo === true) {
-    const boot = await bootstrapCharacter(saved.characterKey, true);
+    const boot = await bootstrapCharacter(saved.characterKey, true, { chatKey });
     if (boot.profile) saved = boot.profile;
   } else {
-    runtime.statusMessage = `已录入角色「${saved.characterName}」，点击角色卡片即可查看五层属性`;
+    runtime.statusMessage = `已录入人物「${saved.characterName}」，点进卡片即可查看五层属性`;
     notifyListeners();
   }
   return saved;
 }
 
 /**
- * 从名录中删除指定角色。
+ * 从当前聊天名录中删除指定角色。
  */
-export async function deleteCharacterProfile(characterKey) {
+export async function deleteCharacterProfile(characterKey, chatKeyOverride = null) {
+  const chatKey = chatKeyOverride || getCurrentChatKey();
   const key = normalizeCharacterKey(characterKey);
   return enqueueTask(async () => {
-    await deleteCharacterStorage(key);
-    if (runtime.activeCharacterKey === key) {
+    await deleteCharacterStorage(key, chatKey);
+    if (runtime.currentChatKey === chatKey && runtime.activeCharacterKey === key) {
       runtime.activeCharacterKey = null;
       runtime.activeProfile = null;
       injectDirectorPrompt('', 1);
     }
-    runtime.statusMessage = '已移除该角色档案';
+    runtime.statusMessage = '已移除该人物档案';
     notifyListeners();
     return true;
   });
@@ -366,6 +351,9 @@ export async function psycheAtlasIntercept(chat, contextSize, abort, type) {
       return;
     }
 
+    const chatKey = getCurrentChatKey();
+    runtime.currentChatKey = chatKey;
+
     const rawMsgs = Array.isArray(chat) && chat.length > 0 ? chat.slice(-6) : getRecentMessages(6);
     const normalizedMsgs = rawMsgs
       .map((m) => ({
@@ -376,29 +364,35 @@ export async function psycheAtlasIntercept(chat, contextSize, abort, type) {
       .filter((m) => m.content);
     const recentText = normalizedMsgs.map((m) => m.content).join('\n');
 
-    let allEnrolled = await listAllCharacters();
+    let allEnrolled = await listAllCharacters(chatKey);
 
-    // 若开启新人物自动识别导入：在发送前先用 0ms 本地世界书比对，若新人物刚在对话中提及则立即建档
+    // 若开启新人物自动识别导入：在发送前先用本地世界书比对，仅当新人物确实在对话中出场才建档
     if (settings.autoEnrollOnChat && normalizedMsgs.length > 0) {
       const worldEntries = await loadAllActiveWorldInfoEntries();
-      const newlyDiscovered = discoverLocalNewCharacters(normalizedMsgs, allEnrolled, worldEntries);
+      const newlyDiscovered = discoverLocalNewCharacters(normalizedMsgs, allEnrolled, worldEntries).filter((c) =>
+        isCandidateEvidencedInDialogue(c, normalizedMsgs),
+      );
       for (const cand of newlyDiscovered.slice(0, 2)) {
         const key = normalizeCharacterKey(cand.name);
-        if (await hasCharacterProfile(key)) continue;
-        let prof = await getCharacterProfile(key, { characterName: cand.name, characterId: key });
+        if (await hasCharacterProfile(key, chatKey)) continue;
+        let prof = await getCharacterProfile(key, { chatKey, characterName: cand.name, characterId: key });
         const matched = findWorldInfoForCharacter(cand.name, worldEntries, cand.aliases);
         const seedText = [matched.combinedLoreText, cand.dialogueExcerpt].filter(Boolean).join('\n\n');
         if (seedText) {
           const localPayload = extractLocalFiveLayerBootstrap(cand.name, seedText);
           prof = applyFiveLayerBootstrap(prof, localPayload, { now: Date.now(), source: 'local' });
         }
-        await saveCharacterProfile(key, prof);
+        await saveCharacterProfile(key, prof, chatKey);
         if (settings.api.baseUrl && settings.api.model) {
-          bootstrapCharacter(key, true, { aliases: cand.aliases, dialogueExcerpt: cand.dialogueExcerpt }).catch(() => {});
+          bootstrapCharacter(key, true, {
+            chatKey,
+            aliases: cand.aliases,
+            dialogueExcerpt: cand.dialogueExcerpt,
+          }).catch(() => {});
         }
       }
       if (newlyDiscovered.length > 0) {
-        allEnrolled = await listAllCharacters();
+        allEnrolled = await listAllCharacters(chatKey);
       }
     }
 
@@ -407,12 +401,15 @@ export async function psycheAtlasIntercept(chat, contextSize, abort, type) {
       return;
     }
 
-    const identity = getActiveCharacterIdentity();
-    const preferredKey = runtime.activeCharacterKey || identity?.characterKey || '';
+    // 仅基于对话中出现的人物，不再回退读取 SillyTavern 角色卡
+    const preferredKey = runtime.activeCharacterKey || '';
     let present = detectPresentCharacters(normalizedMsgs, allEnrolled, preferredKey);
     if (present.length === 0) {
       present = [allEnrolled[0]];
     }
+
+    // 防止在异步等待期间用户切换到了别的聊天
+    if (getCurrentChatKey() !== chatKey) return;
 
     const targets = present.slice(0, 2);
     const perBudget = Math.floor(settings.maxPromptChars / targets.length);
@@ -436,22 +433,25 @@ export async function psycheAtlasIntercept(chat, contextSize, abort, type) {
 }
 
 /**
- * 回复落地后：
- * 1. 自动从最近对话识别新出场的具名人物（彻底脱离角色卡束缚），自动导入档案并比对全部世界书条目完善五层画像；
+ * 回复落地后（或用户点击「扫描本段对话出场人物」时）：
+ * 1. 自动从当前聊天对话识别新出场的具名人物（彻底脱离角色卡），导入当前聊天隔离空间并比对全部世界书完善五层画像；
  * 2. 评估本轮事件线索与 LOTS 证据，更新在场已录入人物的动态状态。
  */
 export async function runPostTurnEvaluation() {
+  const capturedChatKey = getCurrentChatKey();
   return enqueueTask(async () => {
     const settings = await ensureSettings();
-    if (!settings.enabled) return;
+    if (!settings.enabled) return { ok: false, imported: [], message: '心象引擎已暂停' };
 
     const recentMessages = getRecentMessages(6);
-    if (recentMessages.length === 0) return;
+    if (recentMessages.length === 0) {
+      return { ok: false, imported: [], message: '当前聊天尚无对话内容可扫描' };
+    }
 
     const worldEntries = await loadAllActiveWorldInfoEntries();
-    let allKnown = await listAllCharacters();
+    let allKnown = await listAllCharacters(capturedChatKey);
 
-    // 1. 新角色自动识别导入 + 比对世界书完善五层画像（与角色卡无关）
+    // 1. 新角色自动识别导入 + 比对世界书完善五层画像（严格限定于当前对话实际出场人物）
     const newlyImportedNames = [];
     if (settings.autoEnrollOnChat) {
       /** @type {Array<{ name: string, aliases: string[], dialogueExcerpt: string }>} */
@@ -462,7 +462,7 @@ export async function runPostTurnEvaluation() {
             worldEntries
               .flatMap((e) => [e.comment, ...(e.keys || [])])
               .map((s) => (typeof s === 'string' ? s.trim() : ''))
-              .filter((s) => s.length >= 2 && s.length <= 16),
+              .filter((s) => s.length >= 1 && s.length <= 16),
           ),
         );
         const discMsgs = buildNewCharacterDiscoveryPrompt(recentMessages, allKnown, candidateNames);
@@ -471,24 +471,31 @@ export async function runPostTurnEvaluation() {
           const parsed = safeParseJson(discRes.content);
           if (parsed.ok && isPlainObject(parsed.data) && Array.isArray(parsed.data.newCharacters)) {
             discovered = parsed.data.newCharacters
-              .filter((c) => isPlainObject(c) && typeof c.name === 'string' && c.name.trim().length >= 2)
+              .filter((c) => isPlainObject(c) && typeof c.name === 'string' && c.name.trim().length >= 1)
               .map((c) => ({
                 name: c.name.trim(),
                 aliases: Array.isArray(c.aliases) ? c.aliases.filter((a) => typeof a === 'string') : [],
                 dialogueExcerpt: typeof c.dialogueExcerpt === 'string' ? c.dialogueExcerpt.trim() : '',
-              }));
+              }))
+              .filter((c) => isCandidateEvidencedInDialogue(c, recentMessages));
           }
         }
       }
 
       if (discovered.length === 0) {
-        discovered = discoverLocalNewCharacters(recentMessages, allKnown, worldEntries);
+        discovered = discoverLocalNewCharacters(recentMessages, allKnown, worldEntries).filter((c) =>
+          isCandidateEvidencedInDialogue(c, recentMessages),
+        );
       }
 
       for (const cand of discovered.slice(0, 2)) {
         const key = normalizeCharacterKey(cand.name);
-        if (await hasCharacterProfile(key)) continue;
-        let prof = await getCharacterProfile(key, { characterName: cand.name, characterId: key });
+        if (await hasCharacterProfile(key, capturedChatKey)) continue;
+        let prof = await getCharacterProfile(key, {
+          chatKey: capturedChatKey,
+          characterName: cand.name,
+          characterId: key,
+        });
         const matched = findWorldInfoForCharacter(cand.name, worldEntries, cand.aliases);
         const combinedLore = [
           matched.combinedLoreText,
@@ -519,27 +526,28 @@ export async function runPostTurnEvaluation() {
         if (payload) {
           prof = applyFiveLayerBootstrap(prof, payload, { now: Date.now(), source });
         }
-        await saveCharacterProfile(key, prof);
+        await saveCharacterProfile(key, prof, capturedChatKey);
         newlyImportedNames.push(prof.characterName);
       }
 
       if (newlyImportedNames.length > 0) {
-        allKnown = await listAllCharacters();
+        allKnown = await listAllCharacters(capturedChatKey);
       }
     }
 
-    const identity = getActiveCharacterIdentity();
     const present = detectPresentCharacters(
       recentMessages,
       allKnown,
-      runtime.activeCharacterKey || identity?.characterKey || '',
+      runtime.currentChatKey === capturedChatKey ? runtime.activeCharacterKey || '' : '',
     );
     if (present.length === 0) {
-      if (newlyImportedNames.length > 0) {
-        runtime.statusMessage = `已自动识别并比对世界书导入新人物：${newlyImportedNames.join('、')}`;
-        notifyListeners();
-      }
-      return;
+      const msg =
+        newlyImportedNames.length > 0
+          ? `已自动识别并比对世界书导入新人物：${newlyImportedNames.join('、')}`
+          : '本段对话未识别到新出场具名人物（可在世界书添加词条或手动点「＋」添加）';
+      runtime.statusMessage = msg;
+      notifyListeners();
+      return { ok: true, imported: newlyImportedNames, message: msg };
     }
 
     const unlockedPresent = present.filter((p) => !p.manualLocks?.characterLocked);
@@ -594,14 +602,16 @@ export async function runPostTurnEvaluation() {
       }
 
       const stepRes = stepPsycheTurn(prof, ev, { now: nowMs, source: ev.source });
-      const saved = await saveCharacterProfile(prof.characterKey, stepRes.profile);
+      const saved = await saveCharacterProfile(prof.characterKey, stepRes.profile, capturedChatKey);
       syncLiveInjectionIfActive(saved);
       names.push(saved.characterName);
     }
 
     const importNote = newlyImportedNames.length > 0 ? `新导入「${newlyImportedNames.join('、')}」并比对世界书；` : '';
-    runtime.statusMessage = `${importNote}已更新本轮五层心理演化（${names.join('、')}）`;
+    const msg = `${importNote}已更新本轮五层心理演化（${names.join('、')}）`;
+    runtime.statusMessage = msg;
     notifyListeners();
+    return { ok: true, imported: newlyImportedNames, message: msg };
   });
 }
 
@@ -610,16 +620,17 @@ export async function runPostTurnEvaluation() {
  * ============================================================================ */
 
 export async function updateCharacterFromUI(characterKey, mutator, options = {}) {
+  const chatKey = options?.chatKey || getCurrentChatKey();
   const key = normalizeCharacterKey(characterKey);
   return enqueueTask(async () => {
     await ensureSettings();
-    const current = await getCharacterProfile(key);
-    const draft = normalizeCharacterProfile(current);
+    const current = await getCharacterProfile(key, { chatKey });
+    const draft = normalizeCharacterProfile(current, { chatKey });
     const res = await mutator(draft);
-    const target = normalizeCharacterProfile(isPlainObject(res) ? res : draft);
+    const target = normalizeCharacterProfile(isPlainObject(res) ? res : draft, { chatKey });
     target.lots.discrepancies = recomputeLotsDiscrepancies(target.lots.records);
     target.meta.updatedAt = Date.now();
-    const saved = await saveCharacterProfile(key, target);
+    const saved = await saveCharacterProfile(key, target, chatKey);
     syncLiveInjectionIfActive(saved);
     if (typeof options.statusMessage === 'string' && options.statusMessage.trim()) {
       runtime.statusMessage = options.statusMessage.trim();
@@ -666,11 +677,11 @@ export async function unlockAllLocks(characterKey) {
 
 export async function applyManualInjectionNow(characterKey) {
   const settings = await ensureSettings();
-  const identity = getActiveCharacterIdentity();
-  const key = normalizeCharacterKey(
-    characterKey || runtime.activeCharacterKey || identity?.characterKey || '',
-  );
-  const prof = await getCharacterProfile(key);
+  const chatKey = getCurrentChatKey();
+  const key = normalizeCharacterKey(characterKey || runtime.activeCharacterKey || '');
+  if (!key || key === 'default_character') return '';
+  const prof = await getCharacterProfile(key, { chatKey });
+  runtime.currentChatKey = chatKey;
   runtime.activeCharacterKey = prof.characterKey;
   runtime.activeProfile = prof;
   const promptText = settings.enabled
@@ -702,11 +713,14 @@ export async function probeApiConnection() {
   return testAtlasApiConnection(await ensureSettings());
 }
 
+export async function inspectWorldInfo(options = {}) {
+  return inspectSTWorldInfo(options);
+}
+
 export const psycheAtlasController = Object.freeze({
   getRuntimeSnapshot,
   subscribe,
-  syncActiveCharacter,
-  enrollCurrentCharacter,
+  syncCurrentChat,
   ensureCharacterProfile,
   deleteCharacterProfile,
   bootstrapCharacter,
@@ -719,20 +733,21 @@ export const psycheAtlasController = Object.freeze({
   updateSettings,
   indexApiModels,
   probeApiConnection,
+  inspectWorldInfo,
+  resetFloatingOrbPosition: () => resetFloatingOrbPosition(),
   openPhone: async () => {
     if (typeof document !== 'undefined') {
       mountFloatingModal(psycheAtlasController);
     }
     await forceOpenAndResetModal();
   },
-  getAllCharacters: () => listAllCharacters(),
-  getKnownSTCharacters: () => listAvailableSTCharacters(),
+  getAllCharacters: () => listAllCharacters(getCurrentChatKey()),
   exportBackupJson: () => exportAllBackup(),
   importBackupJson: async (txt) => {
     const r = await importAllBackup(txt);
     if (r.ok) {
       runtime.settings = await getSettings();
-      await syncActiveCharacter({ enrollIfMissing: false });
+      await syncCurrentChat();
       notifyListeners();
     }
     return r;
@@ -772,11 +787,12 @@ export function resetAtlasRuntimeForTests() {
   runtime.initialized = false;
   runtime.settingsLoaded = false;
   runtime.settings = createDefaultSettings();
+  runtime.currentChatKey = 'default_chat';
   runtime.activeCharacterKey = null;
   runtime.activeProfile = null;
   runtime.lastInjectedPrompt = '';
   runtime.lastError = null;
-  runtime.statusMessage = 'PsycheAtlas 心象图谱已就绪（初始角色名录为空）';
+  runtime.statusMessage = 'PsycheAtlas 心象图谱已就绪（按当前聊天自动隔离，初始名录为空）';
   runtime.listeners.clear();
   runtime.serialQueue = Promise.resolve();
   clearMemoryBackend();
@@ -813,9 +829,9 @@ export async function initPsycheAtlas() {
   runtime.unbindEvents = bindSTEvents({
     onAppReady: () => {
       ensureAtlasUiMounted().catch(() => {});
-      syncActiveCharacter({ enrollIfMissing: false }).catch(() => {});
+      syncCurrentChat().catch(() => {});
     },
-    onChatChanged: () => syncActiveCharacter({ enrollIfMissing: false }),
+    onChatChanged: () => syncCurrentChat(),
     onMessageReceived: () => {
       if (runtime.settings.autoEvaluateOnMessage) {
         runPostTurnEvaluation().catch(() => {});
@@ -823,7 +839,7 @@ export async function initPsycheAtlas() {
     },
   });
 
-  await syncActiveCharacter({ enrollIfMissing: false });
+  await syncCurrentChat();
 }
 
 if (typeof window !== 'undefined' && typeof document !== 'undefined') {
