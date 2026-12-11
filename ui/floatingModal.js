@@ -982,27 +982,37 @@ export function mountFloatingModal(controller) {
     el('button', 'pa-btn pa-btn-primary pa-btn-full', '📚 比对世界书完善五层画像')
   );
   loreRebtn.type = 'button';
+  const loreStatusBanner = el('div', 'pa-status-banner pa-hidden', '');
   bindMobileSafeTap(loreRebtn, async () => {
     if (!selectedCharKey) return;
     loreRebtn.disabled = true;
     const origText = loreRebtn.textContent;
-    loreRebtn.textContent = '⏳ 正在比对世界书并填写表单…';
+    loreRebtn.textContent = '⏳ 正在双通道调用 AI 比对世界书并填表…';
+    loreStatusBanner.className = 'pa-status-banner';
+    loreStatusBanner.textContent = '⏳ 正在读取世界书词条并并行解析性格底色、叙事5P、微系统社会网络与心理参数…';
     try {
       const res = await controller.bootstrapCharacter(selectedCharKey, true);
       if (res?.profile) {
         draftProfile = normalizeCharacterProfile(res.profile);
         renderDetail();
       }
-      showToast(res?.message || '世界书比对完成', res?.ok ? 'ok' : 'err');
+      const isAiOk = res?.source === 'ai';
+      loreStatusBanner.className = `pa-status-banner ${isAiOk ? 'pa-status-ok' : 'pa-status-err'}`;
+      loreStatusBanner.textContent = res?.message || '世界书比对完成';
+      showToast(res?.message || '世界书比对完成', isAiOk ? 'ok' : 'err');
       await refreshPhone();
     } catch (err) {
-      showToast(`世界书比对失败：${err instanceof Error ? err.message : String(err)}`, 'err');
+      const errMsg = `世界书比对失败：${err instanceof Error ? err.message : String(err)}`;
+      loreStatusBanner.className = 'pa-status-banner pa-status-err';
+      loreStatusBanner.textContent = errMsg;
+      showToast(errMsg, 'err');
     } finally {
       loreRebtn.textContent = origText;
       loreRebtn.disabled = false;
     }
   });
   detailTabs.narr5p.body.appendChild(loreRebtn);
+  detailTabs.narr5p.body.appendChild(loreStatusBanner);
 
   const coreCard = el('div', 'pa-card');
   const coreHead = el('div', 'pa-row-between');

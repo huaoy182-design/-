@@ -121,6 +121,62 @@ export function buildFiveLayerBootstrapPrompt(characterName, primaryLoreText, re
   }];
 }
 
+/**
+ * 建档拆包通道 1（高成功率）：聚焦「全面性格底色 + 第4层叙事身份 + 第5层生态5P与微系统社会关系网络 + 关系称呼」。
+ * 拆包后单次 JSON 精简清晰，彻底避免单次 60 字段超大 JSON 截断或解析失败。
+ */
+export function buildBootstrapCoreNarrativePrompt(characterName, primaryLoreText, relatedLoreText = '') {
+  return [{
+    role: 'system',
+    content: [
+      `你是五层现代心理学画像建档引擎。请根据给定的 primaryLore 与 relatedContext，提取人物「${characterName}」的全面性格底色、第4层叙事身份与第5层生态/微系统社会关系网络。`,
+      '【严格输出要求】：仅输出一个合法 JSON 对象（字符串内部禁止使用未转义的英文双引号 "，请改用中文引号「」），不要输出任何额外解释。',
+      `【严禁串人铁律】：immutableCore 与 layer4_narrative 必须严格只依据 primaryLore（${characterName}本人主设定）提取，严禁把 relatedContext 中他人（如母亲、师父、朋友）的性格安到「${characterName}」头上；relatedContext 仅用于梳理 layer5_ecology5p 的 microsystem 与 socialNetwork。`,
+      'JSON 结构如下：',
+      '{',
+      '  "immutableCore": { "summary": "全面、完整地刻画该人物最本质且不可动摇的性格底色（150~400字，宁全勿漏，禁止为了简短遗漏特质）：必须覆盖 primaryLore 体现的①表里性格与反差；②核心价值观、原则底线与执念渴望；③人际处世与亲密互动模式；④说话风格、常用语气与习惯性行为；⑤压力、委屈、冲突或触及逆鳞时的典型应激与防御方式" },',
+      '  "layer4_narrative": { "sequenceTone": "redemption|contamination|mixed", "themeFocus": "agency|communion|dual", "toneExplanation": "简述叙事基调依据", "autobiographicalReasoning": "1~2句总结过往如何塑造现在的TA", "nuclearScenes": [{ "type": "high_point|low_point|turning_point", "title": "关键经历标题", "narrativeText": "关键事件与心理印记", "triggerKeywords": ["触发词1","触发词2"] }] },',
+      `  "layer5_ecology5p": { "sceneFriction": 0-100, "availableSupport": 0-100, "ecology": { "microsystem": "直接日常人际圈概览", "macrosystem": "时代/宗门/阶层/社会规则" }, "socialNetwork": [{ "targetName": "关联人物姓名或称谓", "relationType": "${SOCIAL_RELATION_TYPE_KEYS.join('|')}", "roleLabel": "母亲/父亲/师父/闺蜜/情敌/上司等", "closeness": 0-100, "tension": 0-100, "powerBalance": -100到100, "attitude": "${characterName}对TA的真实态度与相处特点" }], "fiveP": { "presenting": "当前核心处境与行为模式", "predisposing": ["易感因素"], "precipitating": ["诱发因素"], "perpetuating": ["维持因素"], "protective": ["保护因素"] } },`,
+      '  "rapport": { "intimacy": 0-100, "playfulness": 0-100, "dependence": 0-100, "addressLadder": [{ "term": "世界书中真实出现的称呼", "when": "适用场景", "minIntimacy": 0-100, "moods": ["calm"] }] }',
+      '}',
+      '注意：请仔细扫描 primaryLore 和 relatedContext 中提到的所有重要关联人物，务必填入 socialNetwork 数组（至少列出设定中明确存在关系的亲属、师友、恋人、对手或上级）。',
+    ].join('\n'),
+  }, {
+    role: 'user',
+    content: JSON.stringify({
+      characterName,
+      primaryLore: primaryLoreText ?? '',
+      relatedContext: relatedLoreText || '',
+    }),
+  }];
+}
+
+/**
+ * 建档拆包通道 2（高成功率）：聚焦「第1层生物气质 + 第2层HEXACO特质 + 第3层适应机制（依恋/IPC/Schwartz/内隐动机/CAPS/图式/情绪调节/防御）+ LOTS」。
+ */
+export function buildBootstrapPsychMetricsPrompt(characterName, primaryLoreText) {
+  return [{
+    role: 'system',
+    content: [
+      `你是五层现代心理学画像建档引擎。请严格仅依据 primaryLore 提取人物「${characterName}」的第1~3层心理参数与 LOTS 证据。`,
+      '【严格输出要求】：仅输出一个合法 JSON 对象（字符串内部禁止使用未转义的英文双引号 "，请改用中文引号「」），不要输出任何额外解释。',
+      'JSON 结构如下：',
+      '{',
+      `  "layer1_temperament": { "bas": 0-100, "bis": 0-100, "fffs": 0-100, "surgency": 0-100, "negativeAffectivity": 0-100, "effortfulControl": 0-100, "stimulusNotes": "简述奖赏/威胁敏感特点" },`,
+      '  "layer2_traits": { "hexaco": { "honestyHumility": 0-100, "emotionality": 0-100, "extraversion": 0-100, "agreeableness": 0-100, "conscientiousness": 0-100, "openness": 0-100 }, "traitExpressionNotes": "简述核心特质外显特点" },',
+      `  "layer3_adaptations": { "attachment": { "anxiety": 0-100, "avoidance": 0-100 }, "ipc": { "agency": -100到100, "communion": -100到100 }, "schwartz": { "opennessVsConservation": -100到100, "transcendenceVsEnhancement": -100到100, "priorityValues": ["核心价值1","核心价值2"] }, "implicitMotives": { "nAch": 0-100, "nPow": 0-100, "nAff": 0-100, "explicitVsImplicitGap": "嘴上说与潜意识的差异" }, "capsRules": [{ "ifCueText": "若遭遇某情境", "cueTags": ["${EVENT_CUE_TYPES.slice(0, 4).join('"|"')}"], "thenBehaviorText": "则会触发的具体反应", "weight": 0.5-1.0, "threshold": 30-70 }], "schemas": [{ "schemaType": "从 ${YOUNG_SCHEMA_TYPES.slice(0, 8).join('/')} 等选择", "coreBeliefText": "底层核心信念", "cueTags": ["rejection"], "activation": 10-70 }], "grossRegulation": { "preferredStage": "${GROSS_STAGE_KEYS.join('|')}", "habitNote": "情绪调节习惯" }, "vaillantDefenses": { "primaryLevel": "${VAILLANT_LEVEL_KEYS.join('|')}", "mechanisms": ["防御机制"], "triggerNote": "触发条件" } },`,
+      '  "lots": { "records": [{ "source": "L|O|T|S", "reporter": "来源", "construct": "维度", "score": null, "text": "证据简述" }] }',
+      '}',
+    ].join('\n'),
+  }, {
+    role: 'user',
+    content: JSON.stringify({
+      characterName,
+      primaryLore: primaryLoreText ?? '',
+    }),
+  }];
+}
+
 const LORE_SIGNALS = [
   { pattern: /开朗|热情|健谈|活泼|外向|outgoing|cheerful/i, label: '热情外向', temperament: { surgency: 70 }, traits: { extraversion: 70 }, ipc: { communion: 35 } },
   { pattern: /寡言|内向|独来独往|冷淡|高冷|reserved|introvert/i, label: '内敛克制', temperament: { surgency: 35 }, traits: { extraversion: 35 }, ipc: { communion: -25 } },
@@ -290,14 +346,30 @@ export function mergeSocialNetworkUpdates(existingNetwork, incomingList, options
   return normalizeSocialNetwork(Array.from(map.values()));
 }
 
+const NEGATION_PREFIX_RE =
+  /(?:不|非|无|未|没|没有|缺乏|缺少|毫无|绝不|并不|并非|从不|少有|算不上|谈不上|不太|不够|表面|伪装|假装)\s*$/;
+const SECTION_HEADING_RE =
+  /^(?:#+\s*|[-*•]\s*)?(?:性格与事迹|性格特点|性格特征|性格设定|人物简介|人物背景|角色简介|角色设定|基本资料|基本信息|外貌特征|外貌描写|背景故事|生平经历|人际关系|社会关系|能力与技能|补充设定|基础档案|人物详情)[:：]?$/;
+
+function hasAffirmativeSignal(text, pattern) {
+  const flags = pattern.flags.includes('g') ? pattern.flags : `${pattern.flags}g`;
+  const re = new RegExp(pattern.source, flags);
+  let m;
+  while ((m = re.exec(text)) !== null) {
+    const before = text.slice(Math.max(0, m.index - 6), m.index);
+    if (!NEGATION_PREFIX_RE.test(before)) return true;
+  }
+  return false;
+}
+
 export function extractLocalFiveLayerBootstrap(characterName, rawLoreText, relatedLoreText = '') {
   const lore = typeof rawLoreText === 'string' ? rawLoreText.trim() : '';
   const cleanedLore = lore.replace(/【[^】]{1,40}】/g, ' ').trim();
-  const signals = LORE_SIGNALS.filter(({ pattern }) => pattern.test(cleanedLore));
+  const signals = LORE_SIGNALS.filter(({ pattern }) => hasAffirmativeSignal(cleanedLore, pattern));
   const combine = (key) => Object.assign({}, ...signals.map((signal) => signal[key]));
   const sentences = (cleanedLore.match(/[^。！？.!?\r\n]+[。！？.!?]?/g) || [])
-    .map((line) => line.trim())
-    .filter((line) => line.length >= 4);
+    .map((line) => line.replace(/^#+\s*/, '').trim())
+    .filter((line) => line.length >= 6 && !SECTION_HEADING_RE.test(line));
 
   const relevant =
     sentences.find((line) => /从此|转折|那一刻|曾经|经历|出身|过去|turning point|ever since/i.test(line)) ||
@@ -397,8 +469,17 @@ function mergeProfileSection(previous, patch) {
   return merged;
 }
 
-export function applyFiveLayerBootstrap(profile, payload, options = {}) {
-  if (!isPlainObject(payload)) return profile;
+export function applyFiveLayerBootstrap(profile, rawPayload, options = {}) {
+  if (!isPlainObject(rawPayload)) return profile;
+  // 兼容模型偶尔套壳返回 { profile: {...} } / { data: {...} } / { result: {...} }
+  const payload =
+    isPlainObject(rawPayload.profile) && !rawPayload.layer1_temperament && !rawPayload.immutableCore
+      ? rawPayload.profile
+      : isPlainObject(rawPayload.data) && !rawPayload.layer1_temperament && !rawPayload.immutableCore
+        ? rawPayload.data
+        : isPlainObject(rawPayload.result) && !rawPayload.layer1_temperament && !rawPayload.immutableCore
+          ? rawPayload.result
+          : rawPayload;
   const now = Math.floor(clamp(options.now, 1, Number.MAX_SAFE_INTEGER, profile.meta.updatedAt + 1));
   const patch = {};
   for (const layer of BOOTSTRAP_LAYERS) {
@@ -413,12 +494,17 @@ export function applyFiveLayerBootstrap(profile, payload, options = {}) {
   if (Array.isArray(patch.layer4_narrative?.nuclearScenes)) {
     patch.layer4_narrative.nuclearScenes = assignIds(patch.layer4_narrative.nuclearScenes, 'scn');
   }
-  if (isPlainObject(payload.layer5_ecology5p) && Array.isArray(payload.layer5_ecology5p.socialNetwork)) {
+  const incomingSocial = Array.isArray(payload.layer5_ecology5p?.socialNetwork)
+    ? payload.layer5_ecology5p.socialNetwork
+    : Array.isArray(payload.socialNetwork)
+      ? payload.socialNetwork
+      : null;
+  if (incomingSocial) {
     patch.layer5_ecology5p = {
       ...(patch.layer5_ecology5p || profile.layer5_ecology5p),
       socialNetwork: mergeSocialNetworkUpdates(
         profile.layer5_ecology5p?.socialNetwork || [],
-        payload.layer5_ecology5p.socialNetwork,
+        incomingSocial,
         { now, source: options.source === 'manual' ? 'manual' : 'lore', selfName: profile.characterName },
       ),
     };
@@ -436,7 +522,12 @@ export function applyFiveLayerBootstrap(profile, payload, options = {}) {
         : typeof payload.immutableCore === 'string'
           ? payload.immutableCore.trim()
           : '';
-    if (incomingSummary) {
+    const keepRicherExisting =
+      options.source === 'local' &&
+      profile.immutableCore?.summary &&
+      profile.immutableCore.summary.length >= 40 &&
+      incomingSummary.length < profile.immutableCore.summary.length;
+    if (incomingSummary && !keepRicherExisting) {
       nextImmutableCore = {
         summary: incomingSummary.slice(0, 1200),
         locked: false,

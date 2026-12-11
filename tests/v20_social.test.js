@@ -2,6 +2,8 @@ import { describe, expect, it } from 'vitest';
 import { createDefaultCharacterProfile, normalizeEcology5P } from '../core/schema.js';
 import {
   applyFiveLayerBootstrap,
+  buildBootstrapCoreNarrativePrompt,
+  buildBootstrapPsychMetricsPrompt,
   buildFiveLayerBootstrapPrompt,
   extractLocalFiveLayerBootstrap,
   hasActivePresenceInProse,
@@ -125,5 +127,30 @@ describe('v2.0.0 微系统社会关系网络（Social Network）验收', () => {
     ]);
     expect(matched.primaryEntries.map((e) => e.comment)).toEqual(['合欢宗·苏灿灿']);
     expect(matched.relatedEntries.map((e) => e.comment)).toEqual(['苏灿灿的母亲']);
+  });
+
+  it('7. v2.0.3 修复误标「温和耐心」与标题泄漏，且支持双通道拆包建档与套壳 JSON 解包', () => {
+    const lore = '### 性格与事迹\n苏灿灿对外人毫无耐心、并不温柔、并非善良之辈，实则极其骄傲好胜且冷静自律。';
+    const local = extractLocalFiveLayerBootstrap('苏灿灿', lore);
+    expect(local.immutableCore.summary).not.toContain('温和耐心');
+    expect(local.immutableCore.summary).not.toContain('性格与事迹');
+    expect(local.immutableCore.summary).toContain('嘴硬要强');
+
+    const p1 = buildBootstrapCoreNarrativePrompt('苏灿灿', lore, '母亲林夫人性格严厉');
+    const p2 = buildBootstrapPsychMetricsPrompt('苏灿灿', lore);
+    expect(p1[0].content).toContain('socialNetwork');
+    expect(p2[0].content).toContain('layer1_temperament');
+
+    const base = createDefaultCharacterProfile({ characterKey: 'su', characterName: '苏灿灿' });
+    const wrapped = {
+      profile: {
+        immutableCore: { summary: '表里反差极大：外在骄傲冷淡、嘴硬要强，实则极其护短且重承诺。' },
+        socialNetwork: [{ targetName: '林夫人', relationType: 'family', roleLabel: '母亲', closeness: 68, tension: 55, powerBalance: -40, attitude: '敬畏中带着压抑' }],
+      },
+    };
+    const merged = applyFiveLayerBootstrap(base, wrapped, { source: 'ai' });
+    expect(merged.immutableCore.summary).toContain('表里反差极大');
+    expect(merged.layer5_ecology5p.socialNetwork.length).toBe(1);
+    expect(merged.layer5_ecology5p.socialNetwork[0].targetName).toBe('林夫人');
   });
 });

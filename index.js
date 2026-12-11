@@ -31,6 +31,8 @@ import { detectSceneContext, WORLD_TAG_LABELS } from './core/intimacyPrimitives.
 import {
   applyFiveLayerBootstrap,
   applyLocalizedPrimitives,
+  buildBootstrapCoreNarrativePrompt,
+  buildBootstrapPsychMetricsPrompt,
   buildFiveLayerBootstrapPrompt,
   buildLocalizePrimitivesPrompt,
   buildNewCharacterDiscoveryPrompt,
@@ -86,7 +88,7 @@ import {
 import { forceOpenAndResetModal, mountFloatingModal, resetFloatingOrbPosition } from './ui/floatingModal.js';
 import { mountSettingsDrawer } from './ui/settingsDrawer.js';
 
-const UI_VERSION = '2.0.2';
+const UI_VERSION = '2.0.3';
 
 const runtime = {
   initialized: false,
@@ -207,6 +209,61 @@ function isCandidateEvidencedInDialogue(cand, messages) {
 }
 
 /**
+ * 双通道并行拆包 AI 建档（使用 useJsonMode:false 避免中转站/思考模型拦截 json_object）：
+ * - 通道 1：全面性格底色 + 第4层叙事身份 + 第5层生态5P与微系统社会关系网络 + 称呼习惯
+ * - 通道 2：第1层气质 + 第2层HEXACO + 第3层适应机制 + LOTS 证据
+ */
+async function runSplitAIBootstrap(settings, characterName, primaryLore, relatedLore) {
+  const bootTimeout = Math.max(Number(settings.api.timeoutMs) || 20000, 45000);
+  const p1Msgs = buildBootstrapCoreNarrativePrompt(characterName, primaryLore, relatedLore);
+  const p2Msgs = buildBootstrapPsychMetricsPrompt(characterName, primaryLore);
+
+  const [r1, r2] = await Promise.all([
+    callAtlasLLM(settings, p1Msgs, { timeoutMs: bootTimeout, maxTokens: 2800, useJsonMode: false }),
+    primaryLore
+      ? callAtlasLLM(settings, p2Msgs, { timeoutMs: bootTimeout, maxTokens: 2600, useJsonMode: false })
+      : Promise.resolve({ ok: false, content: '', error: '' }),
+  ]);
+
+  const combined = {};
+  const errors = [];
+  let okParts = 0;
+
+  if (r1.ok) {
+    const p1 = safeParseJson(r1.content);
+    if (p1.ok && isPlainObject(p1.data)) {
+      Object.assign(combined, p1.data);
+      okParts += 1;
+    } else {
+      errors.push(`底色/叙事/关系网解析失败(${p1.error || '非JSON'})`);
+    }
+  } else if (r1.error) {
+    errors.push(`底色/叙事/关系网：${r1.error}`);
+  }
+
+  if (r2.ok) {
+    const p2 = safeParseJson(r2.content);
+    if (p2.ok && isPlainObject(p2.data)) {
+      if (isPlainObject(p2.data.layer1_temperament)) combined.layer1_temperament = p2.data.layer1_temperament;
+      if (isPlainObject(p2.data.layer2_traits)) combined.layer2_traits = p2.data.layer2_traits;
+      if (isPlainObject(p2.data.layer3_adaptations)) combined.layer3_adaptations = p2.data.layer3_adaptations;
+      if (isPlainObject(p2.data.lots)) combined.lots = p2.data.lots;
+      okParts += 1;
+    } else {
+      errors.push(`心理参数解析失败(${p2.error || '非JSON'})`);
+    }
+  } else if (r2.error) {
+    errors.push(`心理参数：${r2.error}`);
+  }
+
+  return {
+    payload: okParts > 0 ? combined : null,
+    okParts,
+    aiError: errors.join('；'),
+  };
+}
+
+/**
  * 纯世界书比对：为指定人物完善五层现代心理学画像（绝不读取酒馆角色卡正文）。
  * @param {string | null} [characterKeyOverride]
  * @param {boolean} [force=false]
@@ -219,7 +276,7 @@ export async function bootstrapCharacter(characterKeyOverride = null, force = fa
     return { ok: false, message: '未选中有效人物，无法比对世界书', profile: null };
   }
 
-  return enqueueTask(async () => {
+  const runCore = async () => {
     const settings = await ensureSettings();
     const profile = await getCharacterProfile(targetKey, { chatKey });
 
@@ -238,7 +295,7 @@ export async function bootstrapCharacter(characterKeyOverride = null, force = fa
         : '';
     // 严格只用本人主词条（primaryText）提取性格底色与第1~4层，关联他人词条（relatedText）单独隔离防串人！
     const primaryLore = [lore?.primaryText || '', excerpt].filter(Boolean).join('\n\n').slice(0, 7500);
-    const relatedLore = (lore?.relatedText || '').slice(0, 1500);
+    const relatedLore = (lore?.relatedText || '').slice(0, 2200);
 
     if (!primaryLore && !relatedLore) {
       const savedPlain = await saveCharacterProfile(targetKey, profile, chatKey);
@@ -262,24 +319,21 @@ export async function bootstrapCharacter(characterKeyOverride = null, force = fa
     let aiError = '';
 
     if (settings.api.baseUrl && settings.api.model) {
-      const msgs = buildFiveLayerBootstrapPrompt(
+      const splitRes = await runSplitAIBootstrap(
+        settings,
         profile.characterName || lore.characterName,
         primaryLore,
         relatedLore,
       );
-      const bootTimeout = Math.max(Number(settings.api.timeoutMs) || 20000, 50000);
-      const llmRes = await callAtlasLLM(settings, msgs, { timeoutMs: bootTimeout, maxTokens: 4000 });
-      if (llmRes.ok) {
-        const parsed = safeParseJson(llmRes.content);
-        if (parsed.ok && isPlainObject(parsed.data)) {
-          payload = parsed.data;
-          source = 'ai';
-        } else {
-          aiError = `AI返回JSON解析失败(${parsed.error || '格式异常'})`;
-        }
+      if (splitRes.payload) {
+        payload = splitRes.payload;
+        source = 'ai';
+        if (splitRes.aiError) aiError = splitRes.aiError;
       } else {
-        aiError = llmRes.error || 'AI接口请求失败';
+        aiError = splitRes.aiError || 'AI接口请求失败';
       }
+    } else {
+      aiError = '未配置主力API（请在设置页填写 Base URL、Key 与模型名）';
     }
 
     // 本地离线提取器绝不读取关联他人词条的性格，只从 primaryLore 提取本人特征，并用 relatedLore 梳理社会网络
@@ -307,6 +361,9 @@ export async function bootstrapCharacter(characterKeyOverride = null, force = fa
     const saved = await saveCharacterProfile(targetKey, merged, chatKey);
     syncLiveInjectionIfActive(saved);
     runtime.lastError = aiError || null;
+    const socialCount = Array.isArray(saved.layer5_ecology5p?.socialNetwork)
+      ? saved.layer5_ecology5p.socialNetwork.length
+      : 0;
     const bookInfo =
       lore?.primaryCount > 0
         ? lore.relatedCount > 0
@@ -317,10 +374,8 @@ export async function bootstrapCharacter(characterKeyOverride = null, force = fa
           : '基于出场对话';
     const modeInfo =
       source === 'ai'
-        ? 'AI解析填表'
-        : aiError
-          ? `本地降级填表 · ${aiError}`
-          : '本地提取填表';
+        ? `AI双通道填表成功 · 关系网 ${socialCount} 人${aiError ? `（部分降级：${aiError}）` : ''}`
+        : `本地降级（${aiError}）· 关系网 ${socialCount} 人`;
     runtime.statusMessage = `已为「${saved.characterName}」完成五层建档（${bookInfo} · ${modeInfo}）`;
     notifyListeners();
 
@@ -335,8 +390,11 @@ export async function bootstrapCharacter(characterKeyOverride = null, force = fa
         .catch(() => {});
     }
 
-    return { ok: true, source, message: runtime.statusMessage, profile: saved };
-  });
+    return { ok: true, source, aiError, socialCount, message: runtime.statusMessage, profile: saved };
+  };
+
+  // 手动点击「比对世界书完善」时直接执行，绝不被后台轮次队列阻塞
+  return force ? runCore() : enqueueTask(runCore);
 }
 
 /**
@@ -800,15 +858,10 @@ export async function runPostTurnEvaluation() {
         /** @type {'ai' | 'local'} */
         let source = 'local';
         if ((primaryLore || relatedLore) && settings.api.baseUrl && settings.api.model) {
-          const bootMsgs = buildFiveLayerBootstrapPrompt(cand.name, primaryLore, relatedLore);
-          const bootTimeout = Math.max(Number(settings.api.timeoutMs) || 20000, 50000);
-          const bootRes = await callAtlasLLM(settings, bootMsgs, { timeoutMs: bootTimeout, maxTokens: 4000 });
-          if (bootRes.ok) {
-            const p = safeParseJson(bootRes.content);
-            if (p.ok && isPlainObject(p.data)) {
-              payload = p.data;
-              source = 'ai';
-            }
+          const splitRes = await runSplitAIBootstrap(settings, cand.name, primaryLore, relatedLore);
+          if (splitRes.payload) {
+            payload = splitRes.payload;
+            source = 'ai';
           }
         }
         if (!payload && (primaryLore || relatedLore)) {
