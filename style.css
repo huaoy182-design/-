@@ -358,6 +358,10 @@
 .pa-blacklist[open] > * + *, .pa-block-list > * + * { margin-top:8px; }
 .pa-block-list, .pa-address-list, .pa-memory-list { overflow-y:auto; max-height:340px; overscroll-behavior:contain; }
 .pa-block-list button { flex:none; }
+.pa-template-edit:not([hidden]) { display:flex; gap:6px; flex-wrap:wrap; align-items:center; margin-top:10px; }
+.pa-template-edit .pa-input { flex:1 1 68px; min-width:60px; }
+.pa-template-entry [hidden] { display:none !important; }
+.pa-template-entry .pa-btn { padding:5px 10px; min-height:32px; }
 .pa-template { display:grid; gap:8px; }
 .pa-template-entry { padding:10px 12px; border-radius:10px; background:#10202f; overflow-wrap:anywhere; }
 .pa-template-entry strong { color:var(--sea); font-variant-numeric:tabular-nums; }

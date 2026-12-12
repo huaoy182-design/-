@@ -122,5 +122,17 @@ assert.equal(await ev('document.querySelector("dialog").open'),false);
 await click('.pa-wand-entry');
 assert.equal(await ev('document.querySelector("dialog").open'),true);
 console.log('PASS reload, chat switch, add, search, scan, escape and reopen');
+await ev('host.chat=[{name:"苏晚",mes:"【苏晚】心契：7/10 | 信任：68%",send_date:250}];host.saveChat=async()=>{host.saved=true};host.updateMessageBlock=(id,m)=>{host.rendered=m.mes};window.confirm=()=>true');
+await click('[data-key=苏晚]');
+await tab('projection');
+await until('document.querySelector(".pa-template-entry button")?.textContent==="修改"');
+await click('.pa-template-entry button');
+await size(320,740);
+assert.deepEqual(await overflow(),[]);
+await input('.pa-template-edit input','9','input');
+await run('保存到局内');
+await until('host.saved && host.rendered==="【苏晚】心契：9/10 | 信任：68%"');
+await until('document.querySelector(".pa-template-entry strong").textContent==="9/10"');
+console.log('PASS edit original status field, save, refresh, and read back');
 assert.equal(errors.length,0);
 }

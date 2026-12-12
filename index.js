@@ -1,3 +1,4 @@
+import { templateTickets, commitTemplate } from './adapters/templateEditor.js';
 import { rememberTurn, pickFollowUp } from './core/conversationMemory.js';
 /**
  * @fileoverview PsycheAtlas（心象图谱）SillyTavern 主控编排器。
@@ -1517,7 +1518,19 @@ export function syncCardAffect(characterKey, change = null) {
       ? profile : await saveCharacterProfile(key, next, chatKey);
     if (getCurrentChatKey() !== chatKey) return staleTarget();
     if (saved !== profile) { syncLiveInjectionIfActive(saved); notifyListeners(); }
-    return { ok: true, profile: saved, candidates, count: sync.syncedCoreKeys.length, locked };
+    return { ok: true, profile: saved, candidates, tickets: templateTickets(saved,candidates,hostVariables.singleName), count: sync.syncedCoreKeys.length, locked };
+  });
+}
+
+export function writeTemplateField(characterKey, expected, value, confirmChange) {
+  const chatKey = getCurrentChatKey();
+  return enqueueTask(async () => {
+    const hostVariables = await readHostVariables();
+    const profile = await readLiveTarget(characterKey,chatKey);
+    if (!profile) return staleTarget();
+    const candidates = affectCandidates(profile,{hostVariables,recentMessages:getRecentMessages(8)});
+    const fresh = alignAffect(profile,syncLongTermAffectFromSources(profile,{candidates}));
+    return commitTemplate(fresh,templateTickets(fresh,candidates,hostVariables.singleName),expected,value,confirmChange);
   });
 }
 
@@ -1532,7 +1545,7 @@ export function writeCardAffect(characterKey, axis, expected, confirmChange) {
     const candidates = affectCandidates(profile, { hostVariables, recentMessages: getRecentMessages(8) });
     const item = candidates.find(c => c.id === expected.id && c.writable);
     if (!item || meta.policy !== 'manual' || meta.sourcePath !== item.sourcePath ||
-        expected.raw !== item.raw || item.swipe !== expected.swipe || item.options.message_id !== expected.options?.message_id ||
+        expected.original !== item.original || expected.raw !== item.raw || item.swipe !== expected.swipe || item.options.message_id !== expected.options?.message_id ||
         expected.min !== item.min || expected.max !== item.max || (meta.binding && meta.binding !== item.id))
       throw Error('来源已变化或不可写，请重新读取');
     const min = meta.scaleMin ?? item.min;
@@ -1616,6 +1629,7 @@ export const psycheAtlasController = Object.freeze({
   applyManualInjectionNow,
   syncCardAffect,
   writeCardAffect,
+  writeTemplateField,
   setEditorFlush(fn) { runtime.flushEditor = fn; },
   updateSettings,
   indexApiModels,

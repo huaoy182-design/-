@@ -46,6 +46,7 @@ export function createAffectPanel({ controller, el, createPrecisionSlider, mutat
   const extras = el('div', 'pa-affect-extras');
   let generation = 0;
   let candidates = [];
+  let tickets = [];
   let identity = '';
   const identify = p => p ? JSON.stringify([p.chatKey, p.characterKey]) : '';
   const isCurrent = p => p && identify(getProfile()) === identify(p) &&
@@ -63,6 +64,7 @@ export function createAffectPanel({ controller, el, createPrecisionSlider, mutat
       if (!isCurrent(p) || request !== generation) return;
       if (!result.ok) throw Error(result.message);
       candidates = result.candidates;
+      tickets = result.tickets || [];
       for (const ctrl of Object.values(controls)) if (ctrl.details.open) ctrl.populate(result.profile);
       status.textContent = result.locked ? '整人锁已开启，卡值不会覆盖当前人物。'
         : result.count ? '已读取卡值。拖动后该项改为手动优先，点击下方来源可切换。'
@@ -182,11 +184,60 @@ export function createAffectPanel({ controller, el, createPrecisionSlider, mutat
     }};
   }
   card.append(extras, el('div', 'pa-muted', '仅影响当前聊天。自动匹配找不到卡值时，新字段按剧情演化，曾同步过的字段保留上次值。'));
+  function editor(p, item, field, ticket) {
+    if (!ticket || ticket.field.source!==field.source || ticket.field.raw!==field.raw ||
+        ticket.field.label!==field.label || !p.longTermAffect.templateFresh) {
+      item.append(el('div','pa-muted','只读 · 请检查锁定、来源和宿主写入权限'));
+      return;
+    }
+    const edit = button('修改', () => {
+      edit.hidden = true;
+      form.hidden = false;
+      input.focus();
+      input.select();
+    });
+    const form = el('div','pa-template-edit');
+    form.hidden = true;
+    const input = el('input','pa-input');
+    Object.assign(input,{type:'number',step:'any',min:ticket.min,max:ticket.max,value:field.raw});
+    input.setAttribute('aria-label','原卡数值 · '+field.label);
+    const cancel = button('取消',()=>{
+      input.value = String(field.raw);
+      form.hidden = true;
+      edit.hidden = false;
+    });
+    const save = button('保存到局内',async()=>{
+      if (!isCurrent(p) || save.disabled) return;
+      if (!input.value || !input.checkValidity()) return showToast('请输入 '+ticket.min+' 到 '+ticket.max+' 的数值','err');
+      const value = input.valueAsNumber;
+      save.disabled = true;
+      try {
+        await flush();
+        if (!isCurrent(p)) return;
+        const result = await controller.writeTemplateField(p.characterKey,ticket,value,
+          message=>isCurrent(p) && confirm(message));
+        if (isCurrent(p) && result.ok) {
+          await load();
+          if (isCurrent(p)) showToast(result.message,'ok');
+        }
+      } catch (err) {
+        if (isCurrent(p)) { showToast(err.message,'err'); await load(); }
+      } finally { save.disabled = false; }
+    });
+    input.addEventListener('keydown',e=>{
+      if (e.key==='Enter') { e.preventDefault(); save.click(); }
+      if (e.key==='Escape') { e.preventDefault(); e.stopPropagation(); cancel.click(); }
+    });
+    form.append(input,save,cancel);
+    item.firstChild.append(edit);
+    item.append(form);
+  }
   function render(p) {
     if (identify(p) !== identity) {
       identity = identify(p);
       expanded = false;
       candidates = [];
+      tickets = [];
       for (const ctrl of Object.values(controls)) { ctrl.details.open = false; ctrl.populate(p); }
     }
     const lt = p.longTermAffect;
@@ -194,7 +245,7 @@ export function createAffectPanel({ controller, el, createPrecisionSlider, mutat
     templateMode.value = lt.templateMode;
     sheet.replaceChildren();
     if (useCard) {
-      for (const field of lt.cardTemplate) {
+      for (const [i,field] of lt.cardTemplate.entries()) {
         const item = el('div','pa-template-entry');
         const heading = el('div','pa-row-between');
         heading.append(el('span','',field.label),el('strong','',field.display));
@@ -208,10 +259,11 @@ export function createAffectPanel({ controller, el, createPrecisionSlider, mutat
           const label = LONG_TERM_AFFECT_SPECS[field.axis].label;
           item.append(el('div','pa-muted',label + ' · 剧情生效值 ' + lt[field.axis] + ' / 100'));
         }
+        editor(p,item,field,tickets[i]);
         sheet.append(item);
       }
     }
-    sourceHint.textContent = useCard ? (lt.templateFresh ? '原卡字段与量程 · 下方显示实际生效值' : '本轮缺少数值，显示上次读取的卡片模板') :
+    sourceHint.textContent = useCard ? (lt.templateFresh ? '按原卡量程修改，确认后写入局内。手动优先的生效值保持不变。' : '本轮缺少数值，显示上次读取的卡片模板') :
       lt.templateMode === 'card' ? '未发现卡片模板，暂用默认五项' : '';
     const m = lt.syncMeta.affection;
     estimate.textContent = m.storyDelta ? '剧情估算 · 好感度 ' + (m.storyDelta>0 ? '+' : '') + m.storyDelta +

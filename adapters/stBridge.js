@@ -667,14 +667,14 @@ export async function readHostVariables() {
     const swipe = chat[i].swipe_id ?? 0;
     collect('楼层', 'helper', () => helper?.getVariables?.(options), options);
     collect('楼层', 'mvu', () => mvu?.getMvuData?.(options), options);
-    collect('楼层', 'raw', () => Array.isArray(vars) || isPlainObject(vars?.[swipe]) ? vars?.[swipe] : vars, options);
+    collect('楼层', 'floor', () => Array.isArray(vars) || isPlainObject(vars?.[swipe]) ? vars?.[swipe] : vars, options);
     collect('楼层', 'raw', () => chat[i].extra?.variables, options);
     if (chat[i].stat_data) collect('楼层', 'raw', () => ({ stat_data: chat[i].stat_data }), options);
   }
   const chatOptions = { type: 'chat' };
   collect('聊天', 'helper', () => helper?.getVariables?.(chatOptions), chatOptions);
   collect('聊天', 'mvu', () => mvu?.getMvuData?.(chatOptions), chatOptions);
-  collect('聊天', 'raw', () => ctx?.chatMetadata?.variables ?? ctx?.chat_metadata?.variables);
+  collect('聊天', 'metadata', () => ctx?.chatMetadata?.variables ?? ctx?.chat_metadata?.variables);
   collect('聊天', 'raw', () => ctx?.variables?.local);
   if (singleName) collect('角色卡', 'helper', () => helper?.getVariables?.({ type: 'character' }));
   if (reads.length) {
@@ -699,22 +699,24 @@ export async function writeHostNumber(chatKey, item, value) {
   guard();
   const read = root => item.path.reduce((v, k) =>
     v && typeof v === 'object' && Object.hasOwn(v, k) ? v[k] : undefined, root);
+  const before = item.original ?? item.raw;
+  const after = typeof before === 'string' ? before.replace(/[+-]?\d+(?:\.\d+)?/,String(value)) : value;
   await helper.updateVariablesWith(root => {
     guard();
-    if (read(root) !== item.raw) throw Error('卡值已变化，请重新读取');
+    if (read(root) !== before) throw Error('卡值已变化，请重新读取');
     const copy = Array.isArray(root) ? root.slice() : { ...root };
     let node = copy;
     for (const key of item.path.slice(0, -1)) {
       node[key] = Array.isArray(node[key]) ? node[key].slice() : { ...node[key] };
       node = node[key];
     }
-    node[item.path.at(-1)] = value;
+    node[item.path.at(-1)] = after;
     return copy;
   }, item.options);
   guard();
   const checked = await helper.getVariables(item.options);
   guard();
-  if (read(checked) !== value) throw Error('写入后未能核对卡值，请重新读取，手动值仍保留');
+  if (read(checked) !== after) throw Error('写入后未能核对卡值，请重新读取，手动值仍保留');
 }
 
 export function injectDirectorPrompt(promptText, depth = 1) {

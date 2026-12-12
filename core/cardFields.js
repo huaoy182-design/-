@@ -73,7 +73,7 @@ export function listCardFields(name, host) {
           items.push({ ...parsed, display: String(leaf).trim(), id, path: address, rawKey: attr, scope, source: 'variables',
             sourcePath: scope + ' · ' + address.join(' › '),
             matched: !!scoped,
-            direct: !!(prefixed || owns), options, swipe, writable: !!options && host.canUpdate && provider === 'helper' && !encoded && typeof leaf === 'number' });
+            direct: !!(prefixed || owns), provider, encoded, options, swipe, original: leaf, writable: !!options && host.canUpdate && provider === 'helper' && !encoded });
         } else if (typeof value === 'object' || (typeof value === 'string' && /^\s*[[{]/.test(value))) {
           const structural = wrappers.test(k) || /^\d+$/.test(k);
           walk(value, next, self || (owns && structural), anonymous && structural, encoded);

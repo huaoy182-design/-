@@ -94,6 +94,68 @@ describe('host integration', () => {
       else globalThis[k] = initial[i];
     });
   });
+  it('edits a custom template field in the current swipe and matching live variable only',async()=>{
+    const text='【陆梦】心契：7/10\n【白露】心契：7/10 | 警惕：7%';
+    Object.assign(message,{mes:text,swipe_id:1,swipes:['其他分支',text]});
+    host.saveChat=vi.fn();
+    host.updateMessageBlock=vi.fn();
+    data.stat_data.白露.心契=7;
+    const ticket=(await atlas.syncCardAffect('白露')).tickets[0];
+    expect((await atlas.writeTemplateField('白露',ticket,9,()=>false)).ok).toBe(false);
+    expect(data.stat_data.白露.心契).toBe(7);
+    await expect(atlas.writeTemplateField('白露',ticket,11,()=>true)).rejects.toThrow();
+    expect((await atlas.writeTemplateField('白露',ticket,9,()=>true)).ok).toBe(true);
+    expect(data.stat_data.白露.心契).toBe(9);
+    expect(message.mes).toBe('【陆梦】心契：7/10\n【白露】心契：9/10 | 警惕：7%');
+    expect(message.swipes).toEqual(['其他分支',message.mes]);
+    expect(host.updateMessageBlock).toHaveBeenCalledWith(0,message);
+    const reread=await atlas.syncCardAffect('白露');
+    expect(reread.profile.longTermAffect.cardTemplate[0].display).toBe('9/10');
+    expect(reread.profile.meta.turnCount).toBe(0);
+  });
+  it('rejects stale templates when swiping, changing values or losing the chat',async()=>{
+    message.mes='你好。';
+    const ticket=(await atlas.syncCardAffect('白露')).tickets[0];
+    const write=()=>atlas.writeTemplateField('白露',ticket,80,()=>true);
+    message.swipe_id=1;
+    await expect(write()).rejects.toThrow();
+    message.swipe_id=0;
+    data.stat_data.白露.好感度=53;
+    await expect(write()).rejects.toThrow();
+    expect(data.stat_data.白露.好感度).toBe(53);
+  });
+  it('keeps the original type and suffix of a formatted helper variable',async()=>{
+    message.mes='你好。';
+    data={白露:{心契:'7/10'}};
+    const t=(await atlas.syncCardAffect('白露')).tickets[0];
+    await atlas.writeTemplateField('白露',t,9,()=>true);
+    expect(data.白露.心契).toBe('9/10');
+  });
+  it('can refresh text through the helper when the host has no direct renderer',async()=>{
+    globalThis.TavernHelper.setChatMessages=async rows=>{message.mes=rows[0].message;};
+    const t=(await atlas.syncCardAffect('白露')).tickets[0];
+    await atlas.writeTemplateField('白露',t,44,()=>true);
+    expect(message.mes).toContain('好感：44');
+  });
+  it('restores a text-only panel after a failed save and blocks duplicate labels',async()=>{
+    host.saveChat=()=>{throw Error('offline')};
+    host.updateMessageBlock=vi.fn();
+    const ticket=(await atlas.syncCardAffect('白露')).tickets[0];
+    await expect(atlas.writeTemplateField('白露',ticket,66,()=>true)).rejects.toThrow();
+    expect(message.mes).toContain('好感：33');
+    message.mes='【白露】心契：7/10 | 心契：8/10';
+    expect((await atlas.syncCardAffect('白露')).tickets).toEqual([null,null]);
+  });
+  it('preserves the unit of a custom chat variable and saves metadata',async()=>{
+    delete globalThis.TavernHelper;
+    message.mes='你好。';
+    host.chatMetadata={variables:{白露:{心契:'7/10'}}};
+    host.saveMetadata=vi.fn();
+    const ticket=(await atlas.syncCardAffect('白露')).tickets[0];
+    await atlas.writeTemplateField('白露',ticket,8.5,()=>true);
+    expect(host.chatMetadata.variables.白露.心契).toBe('8.5/10');
+    expect(host.saveMetadata).toHaveBeenCalledOnce();
+  });
   it('changes the prompt immediately, survives evaluation and follows new card values upon release', async () => {
     await psycheAtlasIntercept(host.chat);
     expect(host.prompt).toContain('好感43');

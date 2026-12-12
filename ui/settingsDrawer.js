@@ -29,7 +29,7 @@ export function mountSettingsDrawer(controller) {
   const drawer = el('div', 'pa-ext-drawer');
   const header = el('button', 'pa-ext-header pa-tap');
   header.type = 'button';
-  header.appendChild(el('b', '', '心象图谱 · PsycheAtlas 2.4'));
+  header.appendChild(el('b', '', '心象图谱 · PsycheAtlas 2.4.1'));
   const chevron = el('span', 'pa-mono', '▾');
   header.appendChild(chevron);
 
