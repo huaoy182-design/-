@@ -1,3 +1,4 @@
+import { relationshipRule } from './relationshipRules.js';
 import { clamp, round1, SDT_SPECS, VAILLANT_LEVELS } from './schema.js';
 import { computeTraitBiases } from './temperamentTrait.js';
 import { selectGrossAndVaillant } from './adaptationEngine.js';
@@ -20,7 +21,9 @@ function strongestSdt(state, suffix) {
 function baselineStance(profile, traits) {
   const { ipc, schwartz } = profile.layer3_adaptations;
   const action = ipc.agency >= 25 ? '主动定下交谈方向' : ipc.agency <= -25 ? '等待对方表态再行动' : '先观察再开口';
-  const relation = ipc.communion >= 25 || traits.socialApproach >= 0.3 ? '主动示好' :
+  const affection = profile.longTermAffect.affection;
+  const relation = affection >= 75 ? '主动顾及对方，即使不善表达也用行动表明' :
+    affection < 10 ? '保留距离' : ipc.communion >= 25 || traits.socialApproach >= 0.3 ? '主动示好' :
     ipc.communion <= -25 || traits.socialApproach <= -0.3 ? '保持距离' : '留给对方回应的余地';
   const value = compact(schwartz.priorityValues?.[0], 24) ||
     (schwartz.opennessVsConservation >= 25 ? '探索变化' : schwartz.opennessVsConservation <= -25 ? '维持秩序' :
@@ -126,7 +129,9 @@ function directorDetails(profile, options) {
   const schemaThought = activeSchema
     ? `脑海里隐约冒出「${compact(activeSchema.coreBeliefText || activeSchema.schemaType, 42)}」的念头`
     : '';
+  const rule = relationshipRule(profile);
   const autoThought = [
+    rule.thought,
     moodDesc,
     frustNote,
     schemaThought,
@@ -136,6 +141,7 @@ function directorDetails(profile, options) {
     .join('；') + '。';
 
   const autoBehavior = [
+    rule.behavior,
     primary,
     copingSummary ? `同时以${copingSummary}的方式外显` : '',
     extreme ? '话语偏短且留有戒备余地' : '通过自然语气与细节动作表现出来',
@@ -144,12 +150,14 @@ function directorDetails(profile, options) {
     .join('，') + '。';
 
   const proj = profile.liveProjection || {};
-  const effectiveThought = compact(proj.innerThought, 160) || compact(autoThought, 160);
-  const effectiveBehavior = compact(proj.nextBehavior, 160) || compact(autoBehavior, 160);
+  // Stored local text can predate a card refresh. Compile it from the current state.
+  const external = proj.manualOverride || proj.source === 'ai' || proj.source === 'manual';
+  const effectiveThought = external ? compact(proj.innerThought, 160) : compact([moodDesc, frustNote, schemaThought].filter(Boolean).join('，'), 140);
+  const effectiveBehavior = external ? compact(proj.nextBehavior, 160) : '';
 
   return {
     summaryBadge, dominantLabel, activeSchema, topBlindspot: topBlindspot ?? null, triggeredCaps, copingSummary,
-    coreSummary, current, blindspot, primary, narrativeHint, boundary,
+    rule, coreSummary, current, blindspot, primary, narrativeHint, boundary,
     autoThought: compact(autoThought, 260),
     autoBehavior: compact(autoBehavior, 260),
     effectiveThought,
@@ -197,7 +205,9 @@ function compilePrompt(profile, options, details) {
   const budget = Math.floor(clamp(options.maxChars, 0, Number.MAX_SAFE_INTEGER, 1350));
   const label = '条件反应与防御：';
   const header = `[心象图谱·五层心理导演 — ${compact(profile.characterName, 80) || '未命名角色'}]`;
-  const primary = `${label}${details.primary}。`;
+  // Reserve the action even at the two-person minimum of 199 characters each.
+  const reserve = budget >= 190 ? details.rule.short.length + 2 : 0;
+  const primary = label + compact(details.primary, Math.max(20, budget - reserve - header.length - label.length - 2)) + '。';
   if (header.length + 1 + primary.length > budget) {
     const roomForHeader = budget - primary.length - 1;
     if (roomForHeader >= 6) return `${compact(header.slice(0, -1), roomForHeader - 1)}]\n${primary}`;
@@ -225,11 +235,12 @@ function compilePrompt(profile, options, details) {
         .join('；')
     : '';
 
-  // 严格按已批准的优先级裁剪：
-  // 1. 不可改底色 > 2. 本轮脉冲冲动 > 3. 情绪标签 + 称呼倾向 > 4. 心声/行为(+标签协议) > 5. 时间感 > 6. 条件反应/当前数值 > 7. 反模板约束 > 8. 叙事暗线/生态边界
-  const coreAnchor = fit(details.coreSummary && `核心性格底色（不可违背）：${details.coreSummary}。`);
+  const ruleLine = fit(details.rule.full) || fit(details.rule.short) || fit(details.rule.lead);
+  const coreAnchor = details.coreSummary && remaining >= 29
+    ? fit('核心性格底色（不可违背）：' + compact(details.coreSummary, Math.min(220, remaining - 16)) + '。') : '';
+  const impulseLine = fit(livePlan?.impulse?.triggered && remaining > 48
+    ? compact(livePlan.impulse.promptLine, remaining - 1) : '');
   const longTermLine = fit(summarizeLongTermSubstrate(profile));
-  const impulseLine = fit(livePlan?.impulse?.triggered ? livePlan.impulse.promptLine : '');
   const moodAddrLine = fit(moodAddrText ? `${moodAddrText}。` : '');
   const innerLine = fit(details.effectiveThought && `此时内心想法：${details.effectiveThought}`);
   const nextLine = fit(details.effectiveBehavior && `接下来行为表现：${details.effectiveBehavior}`);
@@ -251,6 +262,7 @@ function compilePrompt(profile, options, details) {
 
   return [
     header,
+    ruleLine,
     coreAnchor,
     longTermLine,
     impulseLine,
@@ -281,7 +293,7 @@ export function buildLivePreview(profile, options = {}) {
   const { summaryBadge, dominantLabel, activeSchema, topBlindspot, triggeredCaps, copingSummary } = details;
   return {
     summaryBadge, dominantLabel, activeSchema, topBlindspot, triggeredCaps, copingSummary,
-    previewLines: [details.current, details.blindspot, details.primary, copingSummary, details.narrativeHint, details.boundary].filter(Boolean),
+    previewLines: [details.rule.short, details.current, details.blindspot, details.primary, copingSummary, details.narrativeHint, details.boundary].filter(Boolean),
     promptPreview: compilePrompt(profile, options, details),
   };
 }

@@ -1,3 +1,4 @@
+import { relationshipRule } from './relationshipRules.js';
 import { clamp, round1, EVENT_CUE_TYPES, GROSS_STAGE_KEYS, VAILLANT_LEVEL_KEYS, HEXACO_SPECS,
   TEMPERAMENT_KEYS, SDT_KEYS, YOUNG_SCHEMA_TYPES, SOCIAL_RELATION_TYPE_KEYS, isPlainObject, normalizeCharacterProfile, normalizeLocalizedPrimitives, normalizeSocialNetwork, normalizeSocialRelation } from './schema.js';
 import { matchCueStrength, summarizeLotsEvidence } from './narrativeLots.js';
@@ -624,6 +625,7 @@ export function buildTurnEvaluationPrompt(presentProfiles, recentMessages) {
   const profiles = presentProfiles.map((profile) => ({
     characterKey: profile.characterKey,
     characterName: profile.characterName,
+    relationshipRule: relationshipRule(profile).full,
     immutableCore: profile.immutableCore?.summary || '',
     state: profile.layer3_adaptations?.state,
     rapport: profile.rapport,
@@ -668,7 +670,7 @@ export function buildLiveProjectionPrompt(profile, recentMessages = []) {
     role: 'system',
     content: [
       `你是角色心理实时推演器。请结合「${profile?.characterName || '角色'}」的性格底色、当前五层心理数值（情绪效价/唤醒/精力/张力、长期情感、依恋与人际立场）以及最近剧情正文，推演该角色此刻真实的第一人称内心独白与接下来最可能做出的具体行为表现。`,
-      '禁止输出空洞套话，必须紧贴最新剧情与当前数值。仅输出严格 JSON：{"innerThought":"第一人称内心真实想法(1~3句，60~140字)","nextBehavior":"接下来具体语气、微动作与应对表现(1~2句，50~120字)"}。',
+      '须在行动中落实 relationshipRule，禁止输出空洞套话，必须紧贴最新剧情与当前数值。仅输出严格 JSON：{"innerThought":"第一人称内心真实想法(1~3句，60~140字)","nextBehavior":"接下来具体语气、微动作与应对表现(1~2句，50~120字)"}。',
     ].join('\n'),
   }, {
     role: 'user',
@@ -678,7 +680,9 @@ export function buildLiveProjectionPrompt(profile, recentMessages = []) {
       state: profile?.layer3_adaptations?.state || {},
       attachment: profile?.layer3_adaptations?.attachment || {},
       ipc: profile?.layer3_adaptations?.ipc || {},
-      longTermAffect: profile?.longTermAffect || {},
+      relationshipRule: relationshipRule(profile).full,
+      longTermAffect: Object.fromEntries(['affection', 'trust', 'desire', 'submission', 'dependence']
+        .map(key => [key, profile?.longTermAffect?.[key]])),
       recentMessages: cleanedMessages,
     }),
   }];

@@ -708,7 +708,13 @@ export function normalizeLongTermAffect(raw, fallbackRapport = null) {
   for (const key of LONG_TERM_AFFECT_KEYS) {
     const m = isPlainObject(rawMeta[key]) ? rawMeta[key] : {};
     syncMeta[key] = {
-      mode: m.mode === 'synced' ? 'synced' : 'autonomous',
+      policy: ['manual', 'local', 'bound'].includes(m.policy) ? m.policy : 'auto',
+      mode: ['synced', 'manual', 'waiting'].includes(m.mode) ? m.mode : 'autonomous',
+      binding: typeof m.binding === 'string' ? m.binding.slice(0, 768) : '',
+      sourcePath: typeof m.sourcePath === 'string' ? m.sourcePath.slice(0, 240) : '',
+      scaleMin: Number.isFinite(m.scaleMin) ? m.scaleMin : null,
+      scaleMax: Number.isFinite(m.scaleMax) ? m.scaleMax : null,
+      cardValue: Number.isFinite(m.cardValue) ? m.cardValue : null,
       sourceKey: typeof m.sourceKey === 'string' ? m.sourceKey.trim().slice(0, 48) : '',
       sourceChannel: typeof m.sourceChannel === 'string' ? m.sourceChannel.trim().slice(0, 32) : '',
       lastSyncedAt:

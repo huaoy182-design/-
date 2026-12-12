@@ -1,3 +1,5 @@
+import { createAffectPanel } from './affectPanel.js';
+import { setManualAffect } from '../core/cardFields.js';
 /** PsycheAtlas · responsive roster and profile editor. */
 import { icon, labelButton, rosterEntry, createPortrait } from './atlasView.js';
 import {
@@ -8,8 +10,6 @@ import {
   HEXACO_SPECS,
   LIVE_STATE_KEYS,
   LIVE_STATE_SPECS,
-  LONG_TERM_AFFECT_KEYS,
-  LONG_TERM_AFFECT_SPECS,
   LOTS_SOURCES,
   NARRATIVE_THEMES,
   NARRATIVE_TONES,
@@ -531,6 +531,7 @@ export function mountFloatingModal(controller) {
     }
     scrollWrap.scrollTop = offsets.get(id) || 0;
     if (draftProfile && currentView === 'detail') renderDetail();
+    if (id === 'projection' && draftProfile) affectPanel.load();
   };
   for (const t of TAB_DEFS) bindMobileSafeTap(detailTabs[t.id].btn, () => switchDetailTab(t.id));
 
@@ -609,13 +610,14 @@ export function mountFloatingModal(controller) {
   };
 
   // Capture a field's value immediately. Never read from a form after the async queue drains.
+  let editorSave = Promise.resolve();
   const flushChanges = () => {
     clearTimeout(saveTimer);
-    if (!pending) return;
+    if (!pending) return editorSave;
     const batch = pending;
     pending = null;
     saving++;
-    controller.updateCharacterFromUI(batch.key, d => {
+    editorSave = controller.updateCharacterFromUI(batch.key, d => {
       for (const change of batch.actions) change(d);
       return d;
     }, { chatKey: batch.chat, refreshProjection: batch.refresh }).catch(err => {
@@ -624,7 +626,9 @@ export function mountFloatingModal(controller) {
       saving--;
       if (!saving && !pending && isOpen) refreshPhone();
     });
+    return editorSave;
   };
+  controller.setEditorFlush(flushChanges);
 
   function mutateSelected(mutator, debounce = true, options = {}) {
     if (!selectedCharKey || !draftProfile) return;
@@ -680,6 +684,13 @@ export function mountFloatingModal(controller) {
     const hidden = rawPromptPre.classList.toggle('pa-hidden');
     btnToggleRaw.textContent = hidden ? '原文' : '收起';
   });
+  const goAffect = el('button', 'pa-btn', '调整长期情感');
+  goAffect.type = 'button';
+  bindMobileSafeTap(goAffect, () => {
+    offsets.set('projection', 0);
+    switchDetailTab('projection');
+  });
+  previewCard.appendChild(goAffect);
   detailTabs.live.body.appendChild(previewCard);
 
   const lockCard = el('div', 'pa-card');
@@ -1560,39 +1571,11 @@ export function mountFloatingModal(controller) {
   );
   detailTabs.projection.body.appendChild(projCard);
 
-  // --- 长期情感底色（角色卡有则时刻同步，没有则插件自主慢速演化） ---
-  const ltCard = el('div', 'pa-card');
-  ltCard.appendChild(el('div', 'pa-section-title', '长期情感'));
-  /** @type {Record<string, { slider: ReturnType<typeof createPrecisionSlider>, badge: HTMLElement }>} */
-  const ltControls = {};
-  for (const k of LONG_TERM_AFFECT_KEYS) {
-    const sp = LONG_TERM_AFFECT_SPECS[k];
-    const badge = el('span', 'pa-badge', '自主演化');
-    const slider = createPrecisionSlider({
-      label: sp.label,
-      min: sp.min,
-      max: sp.max,
-      color: sp.color,
-      lockPath: `longTermAffect.${k}`,
-      onValue: (v, deb) =>
-        mutateSelected((d) => {
-          d.longTermAffect[k] = v;
-          if (k === 'affection') d.rapport.intimacy = v;
-          if (k === 'dependence') d.rapport.dependence = v;
-        }, deb),
-      onToggleLock: handleToggleLock,
-    });
-    const headRow = slider.el.querySelector('.pa-slider-head');
-    if (headRow) headRow.appendChild(badge);
-    ltControls[k] = { slider, badge };
-    ltCard.appendChild(slider.el);
-  }
-  const ltExtrasBox = el('div', 'pa-row-between');
-  ltCard.appendChild(ltExtrasBox);
-  ltCard.appendChild(
-    el('div', 'pa-muted', '规则：若酒馆变量或回复状态栏已有某属性，将自动标记「卡同步」时刻对齐；没有的维度由插件按每轮情景慢速自主演化。'),
-  );
-  detailTabs.projection.body.appendChild(ltCard);
+  const affectPanel = createAffectPanel({
+    controller, el, createPrecisionSlider, mutateSelected, handleToggleLock, showToast,
+    getProfile: () => draftProfile, flush: flushChanges, refresh: () => refreshPhone(),
+  });
+  const ltCard = affectPanel.card;
 
   // --- 活人感：关系表现、角色称呼谱、生活切片与本轮脉冲观测 ---
   const rapCard = el('div', 'pa-card');
@@ -1609,7 +1592,7 @@ export function mountFloatingModal(controller) {
     max: 100,
     color: '#f472b6',
     lockPath: 'rapport.intimacy',
-    onValue: (v, deb) => mutateSelected((d) => { d.rapport.intimacy = v; d.longTermAffect.affection = v; }, deb),
+    onValue: (v, deb) => mutateSelected(d => setManualAffect(d, 'affection', v), deb),
     onToggleLock: handleToggleLock,
   });
   const slRapPlay = createPrecisionSlider({
@@ -1626,8 +1609,8 @@ export function mountFloatingModal(controller) {
     min: 0,
     max: 100,
     color: '#a78bfa',
-    onValue: (v, deb) => mutateSelected((d) => { d.rapport.dependence = v; d.longTermAffect.dependence = v; }, deb),
-    onValue: (v, deb) => mutateSelected((d) => { d.rapport.dependence = v; }, deb),
+    lockPath: 'rapport.dependence',
+    onValue: (v, deb) => mutateSelected(d => setManualAffect(d, 'dependence', v), deb),
     onToggleLock: handleToggleLock,
   });
 
@@ -2090,7 +2073,7 @@ export function mountFloatingModal(controller) {
     [detailTabs.adapt.body,[relCard,copingCard],[motiveCard,capsCard,schemaCard]],
     [detailTabs.narr5p.body,[loreRebtn,loreStatusBanner,coreCard,narrCard],[socialNetCard,eco5pCard]],
     [detailTabs.lots.body,[discCard,histCard],[lotsAddCard]],
-    [detailTabs.projection.body,[projCard,ltCard],[rapCard,casualCard]],
+    [detailTabs.projection.body,[ltCard],[projCard,rapCard,casualCard]],
     [viewSettings,[sysCard,apiSetCard,worldCard,backupCard],[liveSetCard]],
   ];
   for (const [page, left, right] of pagePairs) {
@@ -2259,10 +2242,10 @@ export function mountFloatingModal(controller) {
       projSourceBadge.textContent =
         proj.source === 'manual' ? '已手动改写' : proj.source === 'ai' ? 'AI 结合数值生成' : '数值实时推演';
       if (document.activeElement !== txtInnerThought) {
-        txtInnerThought.value = proj.innerThought || synthFallback.innerThought;
+        txtInnerThought.value = proj.source === 'local' ? synthFallback.innerThought : proj.innerThought || synthFallback.innerThought;
       }
       if (document.activeElement !== txtNextBehavior) {
-        txtNextBehavior.value = proj.nextBehavior || synthFallback.nextBehavior;
+        txtNextBehavior.value = proj.source === 'local' ? synthFallback.nextBehavior : proj.nextBehavior || synthFallback.nextBehavior;
       }
 
       const moodInfo = deriveMoodTag(p);
@@ -2281,28 +2264,7 @@ export function mountFloatingModal(controller) {
           ? `最近脉冲（第 ${trace.turnIndex} 轮 · ${trace.characterName}）：[${trace.impulseLabel}]`
           : '最近脉冲：本轮未触发（处于自然对话节奏或冷却中）';
 
-      const lt = p.longTermAffect || {};
-      for (const k of LONG_TERM_AFFECT_KEYS) {
-        const ctrl = ltControls[k];
-        if (!ctrl) continue;
-        ctrl.slider.sync(lt[k] ?? LONG_TERM_AFFECT_SPECS[k].defaultVal, allLocked || lockSet.has(`longTermAffect.${k}`));
-        const meta = lt.syncMeta?.[k];
-        if (meta?.mode === 'synced') {
-          ctrl.badge.className = 'pa-badge pa-badge-ok';
-          ctrl.badge.textContent = meta.sourceKey ? `同步:${meta.sourceKey}` : '卡同步';
-        } else {
-          ctrl.badge.className = 'pa-badge';
-          ctrl.badge.textContent = '自主演化';
-        }
-      }
-      clear(ltExtrasBox);
-      const extras = Array.isArray(lt.syncedExtras) ? lt.syncedExtras : [];
-      if (extras.length > 0) {
-        for (const ex of extras) {
-          ltExtrasBox.appendChild(el('span', 'pa-badge pa-badge-ok', `${ex.key}: ${fmtScore(ex.value)}`));
-        }
-      }
-
+      affectPanel.render(p);
       const rap = p.rapport || { intimacy: 20, playfulness: 40, dependence: 20, addressLadder: [], lifeSlice: { text: '' } };
       slRapIntimacy.sync(rap.intimacy, allLocked || lockSet.has('rapport.intimacy'));
       slRapPlay.sync(rap.playfulness, allLocked || lockSet.has('rapport.playfulness'));

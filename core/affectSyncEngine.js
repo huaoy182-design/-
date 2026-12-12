@@ -1,3 +1,4 @@
+import { listCardFields, readNumber } from './cardFields.js';
 /**
  * @fileoverview PsycheAtlas v1.7 长期情感与关系底色同步引擎（零 DOM、零宿主耦合）。
  *
@@ -55,169 +56,60 @@ const IGNORED_VAR_KEY_RE =
  */
 export function mapAttributeToCoreKey(rawKey) {
   const clean = String(rawKey || '').trim().replace(/[【】\[\]()（）:：\s]/g, '');
-  if (!clean) return null;
+  if (!clean || /变化|增量|上限|下限|最大|最小|阈值|倍率|加成|目标|历史|初始|增减|delta|max|min/i.test(clean)) return null;
   for (const group of CORE_SYNONYMS) {
     if (group.patterns.some((re) => re.test(clean))) return group.coreKey;
   }
   return null;
 }
 
-/**
- * 尝试把诸如 `75`、`75/100`、`75%`、`+65` 解析为数值。
- * @param {unknown} rawVal
- */
-function parseNumericAttr(rawVal) {
-  if (typeof rawVal === 'number' && Number.isFinite(rawVal)) {
-    return { value: rawVal, max: 100 };
-  }
-  if (typeof rawVal !== 'string') return null;
-  const s = rawVal.trim();
-  const ratio = /^([+-]?\d+(?:\.\d+)?)\s*\/\s*(\d+(?:\.\d+)?)/.exec(s);
-  if (ratio) {
-    const v = Number(ratio[1]);
-    const mx = Number(ratio[2]);
-    if (Number.isFinite(v) && Number.isFinite(mx) && mx > 0) {
-      return { value: mx === 100 ? v : round1((v / mx) * 100), max: 100 };
-    }
-  }
-  const num = /^([+-]?\d+(?:\.\d+)?)\s*%?$/.exec(s);
-  if (num) {
-    const v = Number(num[1]);
-    if (Number.isFinite(v)) return { value: v, max: 100 };
-  }
-  return null;
-}
-
-/**
- * 从酒馆变量树（如 MVU `stat_data` / `TavernHelper.getVariables()` / `chatMetadata.variables`）中
- * 提取属于指定角色名的数值属性。
- * @param {string} characterName
- * @param {Record<string, any> | null} hostVariables
- */
 export function extractAttributesFromVariables(characterName, hostVariables) {
-  /** @type {Array<{ rawKey: string, value: number, source: string }>} */
+  return listCardFields(characterName, hostVariables).filter(field => field.matched);
+}
+
+// A block ends at the next speaker, including two named panels on one line.
+// Ordinary mentions in story text must never transfer another person's stats.
+export function extractAttributesFromStatusBar(characterName, recentMessages, singleName = '') {
   const out = [];
   const name = String(characterName || '').trim();
-  if (!name || !isPlainObject(hostVariables)) return out;
-  const nameLow = name.toLowerCase();
-
-  const collectFromObj = (obj, sourceLabel, depth = 0) => {
-    if (!isPlainObject(obj) || depth > 3) return;
-    for (const [k, v] of Object.entries(obj)) {
-      if (k.startsWith('$') || k.startsWith('_')) continue;
-      if (isPlainObject(v)) {
-        // 兼容 MVU 形如 { 好感度: { value: 65 } } 或嵌套子对象
-        if ('value' in v) {
-          const parsed = parseNumericAttr(v.value);
-          if (parsed) {
-            out.push({ rawKey: k, value: parsed.value, source: sourceLabel });
-            continue;
-          }
-        }
-        collectFromObj(v, sourceLabel, depth + 1);
-      } else {
-        const parsed = parseNumericAttr(v);
-        if (parsed) {
-          out.push({ rawKey: k, value: parsed.value, source: sourceLabel });
-        }
+  if (!name || !Array.isArray(recentMessages)) return out;
+  const msg = recentMessages.filter(m => m && m.role !== 'user' && m.role !== 'system' &&
+    typeof m.content === 'string' && m.content.trim()).at(-1);
+  if (!msg) return out;
+  const plain = msg.content.slice(-40000)
+    .replace(/<(think|UpdateVariable|analysis|script|style)\b[^>]*>[\s\S]*?<\/\1>/gi, '')
+    .replace(/<(?:br|\/tr|\/p|\/div)\b[^>]*>/gi, '\n').replace(/<[^>]{1,120}>/g, ' ')
+    .replace(/[*\x60"]/g, '').replace(/([【\[])/g, '\n$1');
+  const kv = /([\u3400-\u9fffA-Za-z_]{2,16})\s*(?:[:：=]|\|)\s*([+-]?\d+(?:\.\d+)?(?:\s*\/\s*\d+(?:\.\d+)?)?[%％]?)/g;
+  let ttl = singleName === name || msg.name === name ? 1000 : 0;
+  for (let line of plain.split(/[\r\n]+/)) {
+    line = line.trim();
+    if (!line) continue;
+    const head = /^(?:#{1,5}\s*)?(?:[【\[]([^】\]]{1,36})[】\]]|(?:姓名|名字|角色名|角色|人物)\s*[:：]\s*([^\s|，,]+)|([^\s|:：]{1,24})\s*(?:[-—|｜]|[:：](?!\s*[-+\d])))/.exec(line);
+    if (head) {
+      const who = (head[1] || head[2] || head[3]).trim().replace(/(?:的?状态栏?|的?属性)$/, '');
+      if (who && !/^(?:状态栏?|关系|情感|对玩家|对用户)$/.test(who) && !mapAttributeToCoreKey(who)) {
+        ttl = who === name ? 9 : 0;
+        line = line.slice(head[0].length);
       }
+    } else if (line === name) ttl = 9;
+    if (ttl-- <= 0) continue;
+    for (const match of line.matchAll(kv)) {
+      const rawKey = match[1], parsed = readNumber(match[2]);
+      if (!parsed || IGNORED_VAR_KEY_RE.test(rawKey)) continue;
+      out.push({ ...parsed, rawKey, source: 'status_bar', sourcePath: '状态栏 · ' + rawKey,
+        id: JSON.stringify(['状态栏',rawKey]), writable: false });
     }
-  };
-
-  // 递归查找与该角色同名的节点（例如 stat_data.苏灿灿 / characters.苏灿灿 / 苏灿灿）
-  const visited = new Set();
-  const scanForCharNode = (node, depth = 0) => {
-    if (!isPlainObject(node) || depth > 4 || visited.has(node)) return;
-    visited.add(node);
-    for (const [k, v] of Object.entries(node)) {
-      const kLow = k.trim().toLowerCase();
-      if (isPlainObject(v) && (kLow === nameLow || (nameLow.length >= 2 && kLow.includes(nameLow)))) {
-        collectFromObj(v, 'variables', 0);
-      } else if (isPlainObject(v)) {
-        scanForCharNode(v, depth + 1);
-      } else if (kLow.startsWith(`${nameLow}.`) || kLow.startsWith(`${nameLow}_`) || kLow.startsWith(`${nameLow}:`)) {
-        const subKey = k.slice(name.length + 1).trim();
-        const parsed = parseNumericAttr(v);
-        if (subKey && parsed) {
-          out.push({ rawKey: subKey, value: parsed.value, source: 'variables' });
-        }
-      }
-    }
-  };
-
-  scanForCharNode(hostVariables, 0);
+  }
   return out;
 }
 
-/**
- * 从最近助手消息的状态栏文本中解析属于指定角色名的数值属性。
- * 支持常见酒馆角色卡状态栏格式：
- * - `【苏灿灿】好感度：68 | 依赖度：45 | 醋意值：30`
- * - `苏灿灿 - 好感度: 68/100`
- * - 分块状态栏（标题行含角色名，后续若干行 `好感度：68`）
- *
- * @param {string} characterName
- * @param {Array<{ role?: string, content?: string }>} recentMessages
- */
-export function extractAttributesFromStatusBar(characterName, recentMessages) {
-  /** @type {Array<{ rawKey: string, value: number, source: string }>} */
-  const out = [];
-  const name = String(characterName || '').trim();
-  if (!name || !Array.isArray(recentMessages) || recentMessages.length === 0) return out;
-
-  const assistantMsgs = recentMessages
-    .filter((m) => m && m.role !== 'user' && typeof m.content === 'string' && m.content.trim())
-    .slice(-2)
-    .reverse();
-
-  const kvRe = /([\u4e00-\u9fa5A-Za-z_]{2,12})\s*[:：=]\s*([+-]?\d+(?:\.\d+)?(?:\s*\/\s*\d+(?:\.\d+)?)?%?)/g;
-
-  for (const msg of assistantMsgs) {
-    const lines = msg.content.split(/[\r\n]+/);
-    let inCharBlock = false;
-    let blockLinesLeft = 0;
-
-    for (const rawLine of lines) {
-      const line = rawLine.trim();
-      if (!line) {
-        if (inCharBlock) blockLinesLeft -= 1;
-        if (blockLinesLeft <= 0) inCharBlock = false;
-        continue;
-      }
-
-      const mentionsThisChar = line.includes(name);
-      // 检查是否进入了该角色的状态栏区块或单行状态
-      if (mentionsThisChar) {
-        inCharBlock = true;
-        blockLinesLeft = 8;
-      } else if (inCharBlock) {
-        // 如果遇到另一个 `【某某】` 区块标题且不含当前角色名，则结束当前角色块
-        if (/^[【\[<]/.test(line) && !mentionsThisChar) {
-          inCharBlock = false;
-          blockLinesLeft = 0;
-          continue;
-        }
-        blockLinesLeft -= 1;
-        if (blockLinesLeft <= 0) inCharBlock = false;
-      }
-
-      if (!inCharBlock) continue;
-
-      kvRe.lastIndex = 0;
-      let m;
-      while ((m = kvRe.exec(line)) !== null) {
-        const rawKey = m[1].trim();
-        if (rawKey === name || IGNORED_VAR_KEY_RE.test(rawKey)) continue;
-        const parsed = parseNumericAttr(m[2]);
-        if (!parsed) continue;
-        out.push({ rawKey, value: parsed.value, source: 'status_bar' });
-      }
-    }
-
-    if (out.length > 0) break; // 取最近一条含状态栏的助手回复
-  }
-
-  return out;
+export function affectCandidates(profile, sources) {
+  const name = profile.characterName;
+  const host = sources.hostVariables;
+  const vars = listCardFields(name, host);
+  const bars = extractAttributesFromStatusBar(name, sources.recentMessages, host?.singleName);
+  return [...vars, ...bars.map(item => ({ ...item, matched: true }))];
 }
 
 /**
@@ -236,57 +128,54 @@ export function syncLongTermAffectFromSources(profile, sources = {}) {
   const allLocked = profile?.manualLocks?.characterLocked === true;
   const isLocked = (path) => allLocked || locks.has('longTermAffect') || locks.has(path) || locks.has(`longTermAffect.${path}`);
 
-  // 变量通道优先级高于状态栏文本解析
-  const fromVars = extractAttributesFromVariables(profile?.characterName, sources.hostVariables || null);
-  const fromBar = extractAttributesFromStatusBar(profile?.characterName, sources.recentMessages || []);
-  const combined = [...fromVars, ...fromBar];
-
-  if (combined.length === 0) {
-    return { longTermAffect: base, syncedCoreKeys: [], syncedExtraKeys: [] };
-  }
-
-  /** @type {any} */
-  const next = {
-    ...base,
-    syncMeta: { ...base.syncMeta },
-    syncedExtras: [...base.syncedExtras],
-  };
-
-  /** @type {Set<string>} */
+  const candidates = sources.candidates || affectCandidates(profile, sources);
+  const next = { ...base, syncMeta: { ...base.syncMeta } };
   const touchedCore = new Set();
-  /** @type {Map<string, any>} */
-  const extraMap = new Map(next.syncedExtras.map((e) => [e.key, e]));
-  /** @type {string[]} */
+  const extraMap = new Map(base.syncedExtras.map(e => [e.key, e]));
   const syncedExtraKeys = [];
-
-  for (const item of combined) {
-    if (IGNORED_VAR_KEY_RE.test(item.rawKey)) continue;
-    const coreKey = mapAttributeToCoreKey(item.rawKey);
-    if (coreKey && !touchedCore.has(coreKey)) {
-      touchedCore.add(coreKey);
-      const spec = LONG_TERM_AFFECT_SPECS[coreKey];
-      if (!isLocked(coreKey)) {
-        next[coreKey] = round1(clamp(item.value, spec.min, spec.max, next[coreKey]));
-      }
-      next.syncMeta[coreKey] = {
-        mode: 'synced',
-        sourceKey: item.rawKey.slice(0, 48),
-        sourceChannel: item.source,
-        lastSyncedAt: nowMs,
-      };
-    } else if (!coreKey && EXTRA_AFFECT_ALLOW_RE.test(item.rawKey)) {
-      if (!syncedExtraKeys.includes(item.rawKey)) {
-        syncedExtraKeys.push(item.rawKey);
-        extraMap.set(item.rawKey, {
-          key: item.rawKey.slice(0, 36),
-          value: round1(clamp(item.value, -1000, 1000, 0)),
-          min: 0,
-          max: 100,
-          source: item.source,
-          lastSyncedAt: nowMs,
-        });
-      }
+  const auto = candidates.filter(field => field.matched);
+  // Explicitly named paths win over unscoped fields within the same source.
+  const rank = field => (['楼层','聊天','角色卡','变量','状态栏'].indexOf(field.scope || '状态栏') * 2) + (field.direct ? 0 : 1);
+  auto.sort((a,b) => rank(a) - rank(b));
+  for (const key of LONG_TERM_AFFECT_KEYS) {
+    const prev = base.syncMeta[key];
+    const manual = prev.policy === 'manual';
+    const bound = prev.policy === 'bound' || (manual && prev.binding);
+    const item = bound ? candidates.find(field => field.id === prev.binding)
+      : auto.find(field => mapAttributeToCoreKey(field.rawKey) === key);
+    if (allLocked) continue;
+    if (prev.policy === 'local') {
+      next.syncMeta[key] = { ...prev, mode: 'autonomous', cardValue: null };
+      continue;
     }
+    if (!item) {
+      next.syncMeta[key] = { ...prev, cardValue: null, mode: manual ? 'manual'
+        : bound || prev.lastSyncedAt ? 'waiting' : 'autonomous' };
+      continue;
+    }
+    const scaled = bound && prev.scaleMax > prev.scaleMin && prev.scaleMin != null
+      ? 100 * (item.raw - prev.scaleMin) / (prev.scaleMax - prev.scaleMin) : item.value;
+    const value = round1(clamp(scaled, 0, 100, next[key]));
+    const blocked = manual || isLocked(key);
+    if (!blocked) {
+      next[key] = value;
+      touchedCore.add(key);
+    }
+    next.syncMeta[key] = {
+      ...prev, mode: manual ? 'manual' : 'synced', sourceKey: item.rawKey.slice(0,48),
+      sourceChannel: item.source, sourcePath: item.sourcePath, cardValue: value,
+      lastSyncedAt: blocked ? prev.lastSyncedAt : nowMs,
+    };
+  }
+  for (const item of auto) {
+    if (allLocked || locks.has('longTermAffect') || IGNORED_VAR_KEY_RE.test(item.rawKey) ||
+        mapAttributeToCoreKey(item.rawKey) || !EXTRA_AFFECT_ALLOW_RE.test(item.rawKey) ||
+        syncedExtraKeys.includes(item.rawKey)) continue;
+    syncedExtraKeys.push(item.rawKey);
+    extraMap.set(item.rawKey, {
+      key: item.rawKey.slice(0,36), value: round1(clamp(item.value,-1000,1000,0)),
+      min: 0, max: 100, source: item.source, lastSyncedAt: nowMs,
+    });
   }
 
   next.syncedExtras = Array.from(extraMap.values()).slice(0, 16);
@@ -334,8 +223,8 @@ export function evolveAutonomousLongTermAffect(profile, cues = [], aiDelta = nul
 
   const next = { ...base };
   for (const key of LONG_TERM_AFFECT_KEYS) {
-    // 核心双轨规则：已与角色卡同步（mode==='synced'）的维度绝不重复加减！
-    if (base.syncMeta?.[key]?.mode === 'synced') continue;
+    // Never apply drift on top of manual, linked or temporarily missing values.
+    if (base.syncMeta[key].mode !== 'autonomous' || ['manual','bound'].includes(base.syncMeta[key].policy)) continue;
     if (isLocked(key)) continue;
     const spec = LONG_TERM_AFFECT_SPECS[key];
     next[key] = round1(clamp(base[key] + rawDeltas[key], spec.min, spec.max, base[key]));
@@ -351,15 +240,15 @@ export function evolveAutonomousLongTermAffect(profile, cues = [], aiDelta = nul
 export function summarizeLongTermSubstrate(profile) {
   const lt = normalizeLongTermAffect(profile?.longTermAffect, profile?.rapport);
   const tags = [];
-  if (lt.affection >= 70) tags.push('深厚倾心');
+  if (lt.affection >= 75) tags.push('特别在意');
   else if (lt.affection <= 20) tags.push('情感尚浅');
 
   if (lt.trust >= 70) tags.push('高度信任');
   else if (lt.trust <= 25) tags.push('心存防备');
 
-  if (lt.desire >= 65) tags.push('明显渴望与占有欲');
-  if (lt.submission >= 65) tags.push('易受对方牵制与顺从');
-  if (lt.dependence >= 65) tags.push('心理高度依赖');
+  if (lt.desire >= 70) tags.push('渴望靠近');
+  if (lt.submission >= 70) tags.push('易受对方影响');
+  if (lt.dependence >= 70) tags.push('心理高度依赖');
 
   const coreLine = `好感${Math.round(lt.affection)}、信任${Math.round(lt.trust)}、欲望${Math.round(lt.desire)}、被掌控${Math.round(lt.submission)}、依赖${Math.round(lt.dependence)}`;
   const tagText = tags.length > 0 ? `（${tags.join('，')}）` : '';

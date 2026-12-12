@@ -154,7 +154,7 @@ export function getRecentMessages(limit = 8) {
           ? Date.parse(msg.send_date) || 0
           : 0;
     out.push({
-      role: msg.is_user === true ? 'user' : 'assistant',
+      role: msg.is_user === true || msg.role === 'user' ? 'user' : 'assistant',
       name: typeof msg.name === 'string' ? msg.name.trim() : '',
       content: text,
       timestamp: parsedTs,
@@ -633,40 +633,86 @@ export async function readCharacterLoreText(options = {}) {
   };
 }
 
-/**
- * 读取当前聊天的酒馆变量树（兼容 TavernHelper / MVU stat_data / chatMetadata.variables），
- * 仅用于同步已出场人物的角色卡原生属性，绝不向界面暴露未出场角色卡。
- * @returns {Record<string, any>}
- */
-export function readHostVariables() {
-  /** @type {Record<string, any>} */
-  const merged = {};
+// Pull the active swipe, never merge another branch or global variables into this chat.
+export async function readHostVariables() {
   const ctx = getSTContext();
-
-  try {
-    const helper = typeof globalThis !== 'undefined' ? globalThis.TavernHelper : null;
-    if (helper && typeof helper.getVariables === 'function') {
-      const chatVars = helper.getVariables({ type: 'chat' });
-      if (isPlainObject(chatVars)) Object.assign(merged, chatVars);
-    }
-  } catch {
-    // ignore
+  const helper = globalThis.TavernHelper;
+  const mvu = globalThis.Mvu;
+  const chat = Array.isArray(ctx?.chat) ? ctx.chat : [];
+  const group = ctx?.groupId ?? ctx?.group_id;
+  const singleName = group != null && group !== '' ? '' : getActiveCharacterIdentity()?.characterName || '';
+  const atlasSources = [];
+  const reads = [];
+  function collect(scope, provider, read, options = null) {
+    const slot = { scope, provider, options, data: null,
+      swipe: options?.type === 'message' ? chat[options.message_id]?.swipe_id ?? 0 : null };
+    atlasSources.push(slot);
+    try {
+      const result = read();
+      if (typeof result?.then === 'function') {
+        reads.push(Promise.resolve(result).then(value => { slot.data = value; }).catch(() => {}));
+      } else slot.data = result;
+    } catch { /* Optional extension absent or not ready. */ }
   }
 
-  try {
-    if (isPlainObject(ctx?.chatMetadata?.variables)) {
-      Object.assign(merged, ctx.chatMetadata.variables);
-    } else if (isPlainObject(ctx?.chat_metadata?.variables)) {
-      Object.assign(merged, ctx.chat_metadata.variables);
-    }
-    if (isPlainObject(ctx?.variables?.local)) {
-      Object.assign(merged, ctx.variables.local);
-    }
-  } catch {
-    // ignore
+  const last = chat.length - 1;
+  let assistant = last;
+  while (assistant >= 0 && (chat[assistant]?.is_user || chat[assistant]?.is_system || chat[assistant]?.role === 'user')) assistant--;
+  for (const i of new Set([last, assistant])) {
+    if (i < 0 || !chat[i] || chat[i].is_system) continue;
+    const options = { type: 'message', message_id: i };
+    const vars = chat[i].variables;
+    const swipe = chat[i].swipe_id ?? 0;
+    collect('楼层', 'helper', () => helper?.getVariables?.(options), options);
+    collect('楼层', 'mvu', () => mvu?.getMvuData?.(options), options);
+    collect('楼层', 'raw', () => Array.isArray(vars) || isPlainObject(vars?.[swipe]) ? vars?.[swipe] : vars, options);
+    collect('楼层', 'raw', () => chat[i].extra?.variables, options);
+    if (chat[i].stat_data) collect('楼层', 'raw', () => ({ stat_data: chat[i].stat_data }), options);
   }
+  const chatOptions = { type: 'chat' };
+  collect('聊天', 'helper', () => helper?.getVariables?.(chatOptions), chatOptions);
+  collect('聊天', 'mvu', () => mvu?.getMvuData?.(chatOptions), chatOptions);
+  collect('聊天', 'raw', () => ctx?.chatMetadata?.variables ?? ctx?.chat_metadata?.variables);
+  collect('聊天', 'raw', () => ctx?.variables?.local);
+  if (singleName) collect('角色卡', 'helper', () => helper?.getVariables?.({ type: 'character' }));
+  if (reads.length) {
+    let timer;
+    await Promise.race([Promise.all(reads), new Promise(resolve => { timer = setTimeout(resolve, 180); })]);
+    clearTimeout(timer);
+  }
+  return { canUpdate: typeof helper?.updateVariablesWith === 'function', atlasSources: atlasSources.filter(s => isPlainObject(s.data) || Array.isArray(s.data)), singleName };
+}
 
-  return merged;
+// Only called after a user confirms one concrete numeric field. Never rewrite a whole card.
+export async function writeHostNumber(chatKey, item, value) {
+  const helper = globalThis.TavernHelper;
+  const id = item.options?.message_id;
+  const swipe = item.swipe;
+  const guard = () => {
+    if (chatKey !== getCurrentChatKey() || (id != null && (!getSTContext()?.chat?.[id] || (getSTContext()?.chat?.[id]?.swipe_id ?? 0) !== swipe)))
+      throw Error('会话或分支已切换，取消写回');
+  };
+  if (!item.writable || !['message','chat'].includes(item.options?.type) ||
+      !Number.isFinite(value) || !helper?.updateVariablesWith) throw Error('当前来源只支持读取');
+  guard();
+  const read = root => item.path.reduce((v, k) =>
+    v && typeof v === 'object' && Object.hasOwn(v, k) ? v[k] : undefined, root);
+  await helper.updateVariablesWith(root => {
+    guard();
+    if (read(root) !== item.raw) throw Error('卡值已变化，请重新读取');
+    const copy = Array.isArray(root) ? root.slice() : { ...root };
+    let node = copy;
+    for (const key of item.path.slice(0, -1)) {
+      node[key] = Array.isArray(node[key]) ? node[key].slice() : { ...node[key] };
+      node = node[key];
+    }
+    node[item.path.at(-1)] = value;
+    return copy;
+  }, item.options);
+  guard();
+  const checked = await helper.getVariables(item.options);
+  guard();
+  if (read(checked) !== value) throw Error('写入后未能核对卡值，请重新读取，手动值仍保留');
 }
 
 export function injectDirectorPrompt(promptText, depth = 1) {
@@ -708,6 +754,9 @@ export function bindSTEvents(handlers = {}) {
   attach(et?.APP_READY || 'app_ready', handlers.onAppReady);
   attach(et?.CHAT_CHANGED || 'chat_id_changed', handlers.onChatChanged);
   attach(et?.MESSAGE_RECEIVED || 'message_received', handlers.onMessageReceived);
+  attach(et?.MESSAGE_SWIPED || 'message_swiped', handlers.onCardUpdated);
+  attach(et?.MESSAGE_EDITED || 'message_edited', handlers.onCardUpdated);
+  attach(globalThis.Mvu?.events?.VARIABLE_UPDATE_ENDED || 'mag_variable_update_ended', handlers.onCardUpdated);
 
   return () => {
     for (const [evName, fn] of bindings) {

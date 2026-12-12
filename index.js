@@ -10,6 +10,7 @@
 
 import {
   createDefaultSettings,
+  LONG_TERM_AFFECT_KEYS,
   isPlainObject,
   normalizeCharacterKey,
   normalizeCharacterProfile,
@@ -26,7 +27,7 @@ import {
   selectAddressTerm,
   synthesizeDailyLifeSlice,
 } from './core/livelinessEngine.js';
-import { syncLongTermAffectFromSources } from './core/affectSyncEngine.js';
+import { affectCandidates, syncLongTermAffectFromSources } from './core/affectSyncEngine.js';
 import { detectSceneContext, WORLD_TAG_LABELS } from './core/intimacyPrimitives.js';
 import {
   applyFiveLayerBootstrap,
@@ -76,6 +77,7 @@ import {
 import {
   bindSTEvents,
   findWorldInfoForCharacter,
+  getActiveCharacterIdentity,
   getCurrentChatIdentity,
   getCurrentChatKey,
   getRecentMessages,
@@ -85,11 +87,12 @@ import {
   loadAllActiveWorldInfoEntries,
   readCharacterLoreText,
   readHostVariables,
+  writeHostNumber,
 } from './adapters/stBridge.js';
 import { forceOpenAndResetModal, mountFloatingModal, resetFloatingOrbPosition } from './ui/floatingModal.js';
 import { mountSettingsDrawer } from './ui/settingsDrawer.js';
 
-const UI_VERSION = '2.2.0';
+const UI_VERSION = '2.3.0';
 
 function makeTurnEventId(lastMsg) {
   const raw = String(lastMsg?.content || '');
@@ -195,6 +198,7 @@ function clearInjection() {
   runtime.activeProfile = null;
   runtime.lastInjectedPrompt = '';
   runtime.lastInjectionMeta = null;
+  runtime.activeBlocks = null;
   runtime.lastLivelinessTrace = null;
   injectDirectorPrompt('', 1);
 }
@@ -208,30 +212,39 @@ function alignAffect(profile, sync) {
       rapport[mirror] = affect[axis];
     }
   }
-  return { ...profile, longTermAffect: affect, rapport };
+  const next = { ...profile, longTermAffect: affect, rapport };
+  if (!profile.liveProjection.manualOverride && LONG_TERM_AFFECT_KEYS.some(k => affect[k] !== profile.longTermAffect[k])) {
+    const { innerThought, nextBehavior } = synthesizeLiveProjection(next);
+    next.liveProjection = { innerThought, nextBehavior, updatedAt: Date.now(), source: 'local', manualOverride: false };
+  }
+  return next;
 }
 
 function syncLiveInjectionIfActive(savedProfile) {
   if (!savedProfile) return;
   const curChatKey = getCurrentChatKey();
-  if (savedProfile.chatKey !== curChatKey || runtime.activeCharacterKey !== savedProfile.characterKey) return;
-  runtime.activeProfile = savedProfile;
+  if (savedProfile.chatKey !== curChatKey || runtime.currentChatKey !== curChatKey) return;
+  const group = runtime.activeBlocks;
+  if (runtime.activeCharacterKey !== savedProfile.characterKey && !group?.has(savedProfile.characterKey)) return;
+  if (runtime.activeCharacterKey === savedProfile.characterKey) runtime.activeProfile = savedProfile;
   if (!runtime.settings.enabled) {
     injectDirectorPrompt('', 1);
     return;
   }
   const recent = getRecentMessages(4);
   const recentText = recent.map((m) => m.content).join('\n');
-  const promptText = buildDirectorPrompt(savedProfile, {
-    maxChars: runtime.settings.maxPromptChars,
-    recentText,
+  const count = group?.size || 1;
+  const block = buildDirectorPrompt(savedProfile, {
+    maxChars: Math.floor((runtime.settings.maxPromptChars - (count - 1) * 2) / count), recentText,
   });
+  if (group) group.set(savedProfile.characterKey, block);
+  const promptText = group ? [...group.values()].join('\n\n').slice(0, runtime.settings.maxPromptChars) : block;
   const injectedOk = injectDirectorPrompt(promptText, 1);
   runtime.lastInjectedPrompt = promptText;
   runtime.lastInjectionMeta = {
     ok: injectedOk,
     chars: promptText.length,
-    targets: [savedProfile.characterName],
+    targets: group ? runtime.lastInjectionMeta.targets : [savedProfile.characterName],
     depth: 1,
     injectedAt: Date.now(),
     trigger: 'sync',
@@ -670,7 +683,7 @@ export async function deleteCharacterProfile(characterKey, chatKeyOverride = nul
   const key = normalizeCharacterKey(characterKey);
   return enqueueTask(async () => {
     await deleteCharacterStorage(key, chatKey);
-    if (runtime.currentChatKey === chatKey && runtime.activeCharacterKey === key) {
+    if (runtime.currentChatKey === chatKey && (runtime.activeCharacterKey === key || runtime.activeBlocks?.has(key))) {
       clearInjection();
     }
     runtime.statusMessage = '已移除该人物档案';
@@ -687,6 +700,9 @@ export async function psycheAtlasIntercept(chat, contextSize, abort, type) {
   void abort;
   try {
     if (type === 'quiet') return;
+    const startChat = getCurrentChatKey();
+    await runtime.flushEditor?.();
+    if (startChat !== getCurrentChatKey()) return;
     const settings = await ensureSettings();
     syncCoexistenceFlags(settings.enabled);
 
@@ -752,6 +768,14 @@ export async function psycheAtlasIntercept(chat, contextSize, abort, type) {
 
     // 严格只注入当前场景（最近 2 条正文）中真正在场的人物，不在场的人物绝不注入提示词！
     const present = detectPresentCharacters(normalizedMsgs, allEnrolled, '', { strictCurrentScene: true });
+    // Some chat-completion adapters drop speaker names. Recover only an actual
+    // recent direct speaker from this chat, never the last profile viewed in the UI.
+    if (!present.length && normalizedMsgs.at(-1)?.role === 'user') {
+      const card = getActiveCharacterIdentity();
+      const speaker = getRecentMessages(2).find(m => m.role === 'assistant' && m.name === card?.characterName);
+      const direct = speaker && allEnrolled.find(p => p.characterName === speaker.name);
+      if (direct && (await readHostVariables()).singleName === speaker.name) present.push(direct);
+    }
     if (present.length === 0) {
       clearInjection();
       runtime.lastInjectionMeta = {
@@ -773,17 +797,19 @@ export async function psycheAtlasIntercept(chat, contextSize, abort, type) {
     const targets = present.slice(0, 2);
     const nowMs = Date.now();
     const todayStr = new Date(nowMs).toISOString().slice(0, 10);
-    const hostVariables = readHostVariables();
+    const hostVariables = await readHostVariables();
+    if (stale()) return;
+    const rawHistory = getRecentMessages(6);
 
     // 生成前先对在场人物执行角色卡/状态栏长期属性实时同步（有则同步，无则保持自主演化）
     for (const prof of targets) {
       if (prof.manualLocks?.characterLocked) continue;
       const syncRes = syncLongTermAffectFromSources(prof, {
         hostVariables,
-        recentMessages: normalizedMsgs,
+        recentMessages: rawHistory.length ? rawHistory : normalizedMsgs,
         nowMs,
       });
-      if (syncRes.syncedCoreKeys.length > 0 || syncRes.syncedExtraKeys.length > 0) {
+      if (JSON.stringify(prof.longTermAffect) !== JSON.stringify(syncRes.longTermAffect)) {
         Object.assign(prof, alignAffect(prof, syncRes));
         await saveCharacterProfile(prof.characterKey, prof, chatKey);
       }
@@ -851,6 +877,7 @@ export async function psycheAtlasIntercept(chat, contextSize, abort, type) {
       .filter(Boolean);
     const promptText = blocks.join('\n\n').slice(0, settings.maxPromptChars);
 
+    runtime.activeBlocks = targets.length > 1 ? new Map(targets.map((t, i) => [t.characterKey, blocks[i]])) : null;
     runtime.activeCharacterKey = primaryTarget.characterKey;
     runtime.activeProfile = primaryTarget;
     runtime.lastLivelinessTrace = {
@@ -893,7 +920,6 @@ export async function psycheAtlasIntercept(chat, contextSize, abort, type) {
 export async function runPostTurnEvaluation(options = {}) {
   const capturedChatKey = getCurrentChatKey();
   const recentMessages = getRecentMessages(10);
-  const hostVariables = readHostVariables();
   return enqueueTask(async () => {
     const settings = await ensureSettings();
     if (!settings.enabled) return { ok: false, imported: [], message: '心象引擎已暂停' };
@@ -1084,6 +1110,9 @@ export async function runPostTurnEvaluation(options = {}) {
         ? extractInnerThoughtTag(lastAssistantMsg.content)
         : { found: false, thought: '' };
 
+    if (getCurrentChatKey() !== capturedChatKey) return staleTarget();
+    const hostVariables = await readHostVariables();
+    if (getCurrentChatKey() !== capturedChatKey) return staleTarget();
     const names = [];
     for (let pIdx = 0; pIdx < present.length; pIdx += 1) {
       let prof = present[pIdx];
@@ -1097,9 +1126,7 @@ export async function runPostTurnEvaluation(options = {}) {
         recentMessages,
         nowMs,
       });
-      if (preSync.syncedCoreKeys.length > 0 || preSync.syncedExtraKeys.length > 0) {
-        prof = alignAffect(prof, preSync);
-      }
+      prof = alignAffect(prof, preSync);
       let ev = aiEventMap.get(prof.characterKey);
       if (!ev) {
         const local = estimateLocalTurnEvent(prof, recentMessages);
@@ -1108,6 +1135,7 @@ export async function runPostTurnEvaluation(options = {}) {
 
       const stepRes = stepPsycheTurn(prof, ev, { now: nowMs, source: ev.source });
       if (stepRes.skippedDuplicate) {
+        await saveCharacterProfile(prof.characterKey, prof, capturedChatKey);
         names.push(prof.characterName);
         continue;
       }
@@ -1307,13 +1335,16 @@ export async function resynthesizeLiveProjection(characterKey, chatKeyOverride =
 
 export async function applyManualInjectionNow(characterKey) {
   const chatKey = getCurrentChatKey();
+  await runtime.flushEditor?.();
+  if (getCurrentChatKey() !== chatKey) return '';
   const settings = await ensureSettings();
   const key = normalizeCharacterKey(characterKey || runtime.activeCharacterKey || '');
   if (!key || key === 'default_character') return '';
   if (!settings.enabled || !await hasCharacterProfile(key, chatKey)) return '';
-  const prof = await getCharacterProfile(key, { chatKey });
-  if (getCurrentChatKey() !== chatKey || !runtime.settings.enabled) return '';
+  const prof = (await syncCardAffect(key)).profile;
+  if (!prof || !runtime.settings.enabled) return '';
   runtime.currentChatKey = chatKey;
+  runtime.activeBlocks = null;
   runtime.activeCharacterKey = prof.characterKey;
   runtime.activeProfile = prof;
   const promptText = settings.enabled
@@ -1332,6 +1363,71 @@ export async function applyManualInjectionNow(characterKey) {
   runtime.statusMessage = `⚡ 已将「${prof.characterName}」当前五层画像写入下一轮提示词`;
   notifyListeners();
   return promptText;
+}
+
+// A read or a policy change is not a story turn. It never calls the generation API.
+export function syncCardAffect(characterKey, change = null) {
+  const chatKey = getCurrentChatKey();
+  const key = normalizeCharacterKey(characterKey);
+  return enqueueTask(async () => {
+    if (chatKey !== getCurrentChatKey()) return staleTarget();
+    const hostVariables = await readHostVariables();
+    const profile = await readLiveTarget(key, chatKey);
+    if (!profile) return staleTarget();
+    const candidates = affectCandidates(profile, { hostVariables, recentMessages: getRecentMessages(8) });
+    const lt = profile.longTermAffect;
+    if (change) {
+      const { axis, policy, binding, scaleMin, scaleMax } = change;
+      if (!LONG_TERM_AFFECT_KEYS.includes(axis) || !['manual','auto','local','bound'].includes(policy))
+        throw Error('请选择有效的属性与来源');
+      if (policy === 'bound' && !candidates.some(c => c.id === binding)) throw Error('字段已变化，请重新读取');
+      if (policy === 'bound' && !(Number.isFinite(scaleMin) && Number.isFinite(scaleMax) && scaleMax > scaleMin))
+        throw Error('最大值必须大于最小值');
+      const meta = lt.syncMeta[axis];
+      if (policy !== 'manual') {
+        meta.binding = policy === 'bound' ? binding : '';
+        meta.scaleMin = policy === 'bound' ? scaleMin : null;
+        meta.scaleMax = policy === 'bound' ? scaleMax : null;
+        meta.lastSyncedAt = null;
+        meta.sourcePath = meta.sourceKey = meta.sourceChannel = '';
+      }
+      meta.policy = policy;
+      meta.mode = policy === 'manual' ? 'manual' : 'autonomous';
+    }
+    const locked = profile.manualLocks.characterLocked;
+    const sync = syncLongTermAffectFromSources(profile, { candidates });
+    const next = alignAffect(profile, sync);
+    const saved = !change && (locked || JSON.stringify(lt) === JSON.stringify(next.longTermAffect))
+      ? profile : await saveCharacterProfile(key, next, chatKey);
+    if (getCurrentChatKey() !== chatKey) return staleTarget();
+    if (saved !== profile) { syncLiveInjectionIfActive(saved); notifyListeners(); }
+    return { ok: true, profile: saved, candidates, count: sync.syncedCoreKeys.length, locked };
+  });
+}
+
+export function writeCardAffect(characterKey, axis, expected, confirmChange) {
+  const chatKey = getCurrentChatKey();
+  return enqueueTask(async () => {
+    const hostVariables = await readHostVariables();
+    const profile = await readLiveTarget(characterKey, chatKey);
+    if (!profile || !LONG_TERM_AFFECT_KEYS.includes(axis)) return staleTarget();
+    const lt = profile.longTermAffect;
+    const meta = lt.syncMeta[axis];
+    const candidates = affectCandidates(profile, { hostVariables, recentMessages: getRecentMessages(8) });
+    const item = candidates.find(c => c.id === expected.id && c.writable);
+    if (!item || meta.policy !== 'manual' || meta.sourcePath !== item.sourcePath ||
+        expected.raw !== item.raw || item.swipe !== expected.swipe || item.options.message_id !== expected.options?.message_id ||
+        expected.min !== item.min || expected.max !== item.max || (meta.binding && meta.binding !== item.id))
+      throw Error('来源已变化或不可写，请重新读取');
+    const min = meta.scaleMin ?? item.min;
+    const max = meta.scaleMax ?? item.max;
+    const value = Number((min + lt[axis] * (max - min) / 100).toFixed(6));
+    const label = item.sourcePath + (item.options.type === 'message' ? '（消息索引 ' + item.options.message_id + '）' : '');
+    if (!confirmChange || confirmChange(label + '\n' + item.raw + ' → ' + value + '\n仅写回这个数字。成功后可切回跟随卡值。') !== true)
+      return { ok: false, message: '已取消' };
+    await writeHostNumber(chatKey, item, value);
+    return { ok: true, message: '已写回并核对卡值，当前仍为手动优先' };
+  });
 }
 
 export async function updateSettings(nextSettings) {
@@ -1369,7 +1465,7 @@ export async function purgeNonPersonProfiles() {
       if (!isValidPersonalName(c.characterName)) {
         await deleteCharacterStorage(c.characterKey, chatKey);
         removed.push(c.characterName);
-        if (runtime.currentChatKey === chatKey && runtime.activeCharacterKey === c.characterKey) {
+        if (runtime.currentChatKey === chatKey && (runtime.activeCharacterKey === c.characterKey || runtime.activeBlocks?.has(c.characterKey))) {
           clearInjection();
         }
       }
@@ -1402,6 +1498,9 @@ export const psycheAtlasController = Object.freeze({
   unlockAllLocks,
   resynthesizeLiveProjection,
   applyManualInjectionNow,
+  syncCardAffect,
+  writeCardAffect,
+  setEditorFlush(fn) { runtime.flushEditor = fn; },
   updateSettings,
   indexApiModels,
   probeApiConnection,
@@ -1467,7 +1566,9 @@ export function resetAtlasRuntimeForTests() {
     runtime.stopDomWatcher();
     runtime.stopDomWatcher = null;
   }
+  clearTimeout(runtime.cardTimer);
   runtime.initialized = false;
+  runtime.flushEditor = null;
   runtime.settingsLoaded = false;
   runtime.settings = createDefaultSettings();
   runtime.currentChatKey = 'default_chat';
@@ -1475,6 +1576,7 @@ export function resetAtlasRuntimeForTests() {
   runtime.activeProfile = null;
   runtime.lastInjectedPrompt = '';
   runtime.lastInjectionMeta = null;
+  runtime.activeBlocks = null;
   runtime.lastLivelinessTrace = null;
   runtime.lastError = null;
   runtime.statusMessage = 'PsycheAtlas 心象图谱已就绪（按当前聊天自动隔离，初始名录为空）';
@@ -1511,13 +1613,32 @@ export async function initPsycheAtlas() {
   }
 
   await ensureSettings();
+  // MVU can finish after MESSAGE_RECEIVED. Re-read the actual active branch, never
+  // trust an event payload from a different chat or count the event as a turn.
+  function scheduleCardRefresh(delay = 100) {
+    clearTimeout(runtime.cardTimer);
+    const chatKey = getCurrentChatKey();
+    runtime.cardTimer = setTimeout(async () => {
+      if (!runtime.settings.enabled || chatKey !== getCurrentChatKey()) return;
+      try {
+        const known = await listAllCharacters(chatKey);
+        const targets = detectPresentCharacters(getRecentMessages(4), known, '', { strictCurrentScene: true });
+        for (const p of targets) {
+          if (chatKey !== getCurrentChatKey()) break;
+          if (!p.manualLocks.characterLocked) await syncCardAffect(p.characterKey);
+        }
+      } catch (err) { console.warn('[PsycheAtlas] card refresh failed', err); }
+    }, delay);
+  }
   runtime.unbindEvents = bindSTEvents({
+    onCardUpdated: () => scheduleCardRefresh(),
     onAppReady: () => {
       ensureAtlasUiMounted().catch(() => {});
       syncCurrentChat().catch(() => {});
     },
     onChatChanged: () => syncCurrentChat(),
     onMessageReceived: () => {
+      if (globalThis.TavernHelper || globalThis.Mvu || !runtime.settings.autoEvaluateOnMessage) scheduleCardRefresh(1200);
       if (runtime.settings.autoEvaluateOnMessage) {
         runPostTurnEvaluation().catch(() => {});
       }

@@ -1,6 +1,6 @@
 {
   "name": "psyche-atlas",
-  "version": "2.2.0",
+  "version": "2.3.0",
   "description": "Zero-build SillyTavern extension implementing the 5-layer empirical & clinical psychology personality framework (rRST, Rothbart, HEXACO-24, CAPS, Beck/Young, SDT, McClelland, Schwartz, Attachment, IPC, Gross, Vaillant, McAdams Narrative Identity, Bronfenbrenner, 5P, LOTS).",
   "type": "module",
   "scripts": {

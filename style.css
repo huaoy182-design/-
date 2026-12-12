@@ -339,3 +339,15 @@
 }
 
 .pa-relation-values .pa-field { flex: 1; }
+
+.pa-affect-rule { display: grid; gap: 6px; padding: 13px 15px; border-radius: 12px; border: 1px solid #29535c; background: linear-gradient(120deg,#163c44,#132735); font-size: 13px; line-height: 1.7; color: #d3e5e8; }
+.pa-affect-rule strong { font-size: 15px; color: var(--sea); }
+.pa-affect-axis { display: grid; grid-template-columns: minmax(0,1fr); gap: 6px; border-top: 1px solid var(--edge); padding-top: 12px; }
+.pa-affect-source summary { cursor: pointer; font-size: 12px; line-height: 2.1; color: var(--mute); overflow-wrap: anywhere; }
+.pa-affect-source .pa-badge { margin-right: 8px; line-height: 1.5; }
+.pa-affect-options { display: grid; grid-template-columns: minmax(0,1fr); gap: 9px; background: #101e2f; padding: 12px; border-radius: 10px; margin-top: 6px; overflow-wrap: anywhere; }
+.pa-affect-options .pa-select { width: 100%; min-width: 0; max-width: 100%; }
+.pa-affect-actions, .pa-affect-extras { display: flex; gap: 7px; flex-wrap: wrap; }
+.pa-affect-extras:empty { display: none; }
+.pa-affect-actions .pa-btn { flex: 1 1 auto; }
+.pa-preview-box .pa-preview-line:first-child { color: var(--sea); }
