@@ -154,6 +154,7 @@ export function createAtlasStorage() {
         now: meta?.now,
       });
     }
+    if (meta?.requireExisting) return null;
     return createDefaultCharacterProfile({
       chatKey: ck,
       characterKey: key,
@@ -209,10 +210,13 @@ export function createAtlasStorage() {
   async function listAllCharacters(chatKeyFilter = null) {
     const db = await getDb();
     /** @type {any[]} */
+    const wantChat = chatKeyFilter ? normalizeChatKey(chatKeyFilter) : null;
     let rows = [];
     if (db !== null) {
       try {
-        rows = (await runTx(db, STORE_CHARACTERS, 'readonly', (s) => s.getAll())) || [];
+        rows = (await runTx(db, STORE_CHARACTERS, 'readonly', (s) =>
+          wantChat && s.indexNames.contains('chatKey') ? s.index('chatKey').getAll(wantChat) : s.getAll(),
+        )) || [];
       } catch {
         idbDisabled = true;
         rows = Array.from(memCharacters.values());
@@ -221,7 +225,6 @@ export function createAtlasStorage() {
       rows = Array.from(memCharacters.values());
     }
 
-    const wantChat = chatKeyFilter ? normalizeChatKey(chatKeyFilter) : null;
     return rows
       .filter((r) => isPlainObject(r) && isPlainObject(r.profile))
       .filter((r) => (!wantChat ? true : normalizeChatKey(r.chatKey || r.profile?.chatKey) === wantChat))
@@ -309,7 +312,13 @@ export function createAtlasStorage() {
   }
 
   async function exportAllBackup() {
-    const [characters, settings] = await Promise.all([listAllCharacters(), getSettings()]);
+    const [characters, settings, db] = await Promise.all([listAllCharacters(), getSettings(), getDb()]);
+    const rows = db
+      ? await runTx(db, STORE_LIVELINESS, 'readonly', (store) => store.getAll())
+      : Array.from(memLiveliness.values());
+    const chats = rows.map(({ data, chatKey }) => normalizeChatLiveliness(data, chatKey));
+    // Provider URLs can also embed private credentials. Keep connection settings device-local.
+    delete settings.api;
     return JSON.stringify(
       {
         app: 'PsycheAtlas',
@@ -317,6 +326,7 @@ export function createAtlasStorage() {
         exportedAt: new Date().toISOString(),
         settings,
         characters,
+        chats,
       },
       null,
       2,
@@ -333,7 +343,7 @@ export function createAtlasStorage() {
     } catch {
       return { ok: false, count: 0, error: 'JSON 格式解析失败，请确认备份文件完整' };
     }
-    if (!isPlainObject(parsed) || !Array.isArray(parsed.characters)) {
+    if (!isPlainObject(parsed) || (parsed.app && parsed.app !== 'PsycheAtlas') || !Array.isArray(parsed.characters)) {
       return { ok: false, count: 0, error: '文件格式不匹配，缺少 characters 角色列表' };
     }
     let count = 0;
@@ -343,8 +353,14 @@ export function createAtlasStorage() {
       await saveCharacterProfile(norm.characterKey, norm, norm.chatKey);
       count += 1;
     }
+    for (const chat of Array.isArray(parsed.chats) ? parsed.chats : []) {
+      if (isPlainObject(chat) && typeof chat.chatKey === 'string' && chat.chatKey.trim()) {
+        await saveChatLiveliness(chat.chatKey, chat);
+      }
+    }
     if (isPlainObject(parsed.settings)) {
-      await saveSettings(parsed.settings);
+      const local = await getSettings();
+      await saveSettings({ ...parsed.settings, api: local.api });
     }
     return { ok: true, count, error: null };
   }

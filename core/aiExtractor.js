@@ -519,6 +519,7 @@ function mergeProfileSection(previous, patch) {
 
 export function applyFiveLayerBootstrap(profile, rawPayload, options = {}) {
   if (!isPlainObject(rawPayload)) return profile;
+  if (profile.manualLocks?.characterLocked && options.source !== 'manual') return profile;
   // 兼容模型偶尔套壳返回 { profile: {...} } / { data: {...} } / { result: {...} }
   const payload =
     isPlainObject(rawPayload.profile) && !rawPayload.layer1_temperament && !rawPayload.immutableCore
@@ -596,6 +597,26 @@ export function applyFiveLayerBootstrap(profile, rawPayload, options = {}) {
     lots: { records },
     meta: { ...profile.meta, bootstrappedAt: now, bootstrapSource: options.source ?? 'ai', updatedAt: Math.max(profile.meta.updatedAt, now) },
   }, { now });
+  // The panel uses short lock paths. Only restore existing fields on the normalized result.
+  const roots = { layer1: 'layer1_temperament', layer2: 'layer2_traits.hexaco', layer5: 'layer5_ecology5p',
+    state: 'layer3_adaptations.state', ipc: 'layer3_adaptations.ipc', attachment: 'layer3_adaptations.attachment',
+    implicitMotives: 'layer3_adaptations.implicitMotives', schwartz: 'layer3_adaptations.schwartz' };
+  for (const path of options.source === 'manual' ? [] : profile.manualLocks?.lockedPaths || []) {
+    const [prefix, ...rest] = path.split('.');
+    const root = Object.prototype.hasOwnProperty.call(roots, prefix) ? roots[prefix] : prefix;
+    const parts = [...root.split('.'), ...rest];
+    let dest = result;
+    let orig = profile;
+    for (const key of parts) {
+      if (!isPlainObject(dest) || !isPlainObject(orig) || !Object.prototype.hasOwnProperty.call(dest, key)) break;
+      if (typeof orig[key] === 'number') {
+        dest[key] = orig[key];
+        break;
+      }
+      dest = dest[key];
+      orig = orig[key];
+    }
+  }
   return { ...result, lots: { ...result.lots, discrepancies: summarizeLotsEvidence(result).discrepancies.slice(0, 12) } };
 }
 
@@ -809,6 +830,7 @@ export function cleanExtractedCharacterName(raw) {
 export function isLikelyNonPersonName(name) {
   const clean = cleanExtractedCharacterName(name);
   if (!clean || clean.length < 2 || clean.length > 16) return true;
+  if (/[《》]|[vV]\d+(?:\.\d+)+|(?:世界书|模组|版本号)/.test(String(name))) return true;
   if (/^\d+$/.test(clean)) return true;
   // 纯中文人名超过 4 字（如「合欢宗长老」「玉简与日常灵器」）视为称号或概念短语，直接拦截
   if (PURE_CJK_RE.test(clean) && clean.length > 4) return true;
@@ -825,7 +847,7 @@ export function isLikelyNonPersonName(name) {
  * @param {string} name
  */
 export function isValidPersonalName(name) {
-  return !isLikelyNonPersonName(name);
+  return !isLikelyNonPersonName(name) && cleanExtractedCharacterName(name) === String(name).trim().replace(/\s+/g, '');
 }
 
 function isPersonWorldEntry(entry) {

@@ -90,10 +90,12 @@ function directorDetails(profile, options) {
         : (Number(att.avoidance) || 0) >= 65
           ? `依恋回避偏高(${Math.round(att.avoidance)}，靠得太近时本能抽离设防)`
           : '';
-  const microEco = compact(profile.layer5_ecology5p.ecology?.microsystem, 44);
+  const ecology = profile.layer5_ecology5p.ecology || {};
+  const microEco = compact(ecology.microsystem, 44);
   const boundary = ['努力控制' + brake, extreme ? '张力过高时先止损，暂缓复杂解释或重大承诺' : '通过语气和动作表现心理变化',
     attHint,
     motiveDrive,
+    profile.layer1_temperament.stimulusNotes && '刺激反应「' + compact(profile.layer1_temperament.stimulusNotes, 44) + '」',
     traitNote && `表达底色「${traitNote}」`,
     motiveGap && `表里动机「${motiveGap}」`,
     presenting && `当前处境「${compact(presenting, 60)}」`,
@@ -240,6 +242,11 @@ function compilePrompt(profile, options, details) {
   const narrative = fit(details.narrativeHint && `叙事暗线：${details.narrativeHint}。`);
   const socialNetLine = fit(summarizeSocialNetwork(profile, options.recentText));
   const boundary = fit(`生态与表现边界：${details.boundary}。`);
+  // A long ecology note must never displace the higher-priority guidance.
+  const environment = Object.entries({ mesosystem: '人际环境', exosystem: '外部影响', macrosystem: '文化', chronosystem: '时代' })
+    .map(([key, label]) => profile.layer5_ecology5p.ecology[key] && label + '「' + compact(profile.layer5_ecology5p.ecology[key], 38) + '」')
+    .filter(Boolean).join('，');
+  const ecologyLine = fit(environment && '背景线索：' + environment + '。');
   const action = coping ? `${primary}${coping.slice('调节与防御：'.length)}` : primary;
 
   return [
@@ -259,6 +266,7 @@ function compilePrompt(profile, options, details) {
     narrative,
     socialNetLine,
     boundary,
+    ecologyLine,
   ]
     .filter(Boolean)
     .join('\n');

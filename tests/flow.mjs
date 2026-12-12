@@ -1,0 +1,92 @@
+import assert from 'node:assert/strict';
+export default async function audit({ev,click,size,wait,until,call,errors}){
+const tab=id=>click('[data-tab='+id+']');
+const input=async(selector,value,kind='change')=>ev('(()=>{const el=document.querySelector('+JSON.stringify(selector)+');el.value='+JSON.stringify(value)+';el.dispatchEvent(new Event("'+kind+'",{bubbles:true}))})()');
+const run=async title=>{await ev('[...document.querySelectorAll("button")].find(b=>b.textContent.includes('+JSON.stringify(title)+')&&b.getClientRects().length).click()');await wait(100)};
+const back=()=>click('[aria-label=返回名录]');
+const select=()=>click('[data-key=陆梦]');
+const db=async()=>ev('storage.getCharacterProfile("陆梦",{chatKey:"长夜渡口"})');
+const overflow=async()=>ev('Array.from(document.querySelectorAll(".pa-hud-root, .pa-phone-frame,.pa-roster,.pa-modal-scroll,.pa-columns,.pa-card,.pa-phone-nav,.pa-tabs-strip,.pa-stepper,.pa-portrait,.pa-panel")).filter(x=>x.clientWidth>0 && x.scrollWidth>x.clientWidth+2).map(x=>[x.className,x.scrollWidth-x.clientWidth])');
+const widths=[320,360,390,430,768,820,1024,1366];
+let count=0;
+await back();await select();
+for(const w of widths){
+ await size(w, w<400?700:850);
+ for(const id of ['live','traits','adapt','narr5p','lots','projection']){
+  await tab(id);
+  const bad=await overflow();
+  if(bad.length)console.log('Overflow',w,id,bad);
+  assert.deepEqual(bad,[]);
+  assert.ok(await ev('Array.from(document.querySelectorAll(".pa-tab-btn")).every(e=>e.getBoundingClientRect().width>35&&e.getBoundingClientRect().right<=innerWidth)'));
+  count++;
+ }
+ if(w<820)await back();
+ await click('[aria-label=设置]');
+ assert.deepEqual(await overflow(),[]);
+ count++;
+ if(w<820)await back();
+ await select();
+}
+console.log('PASS layouts',count);
+await tab('live');
+await ev('(()=>{const rs=document.querySelectorAll(".pa-pulses input[type=range]");for(const [index,num] of [[0,-22],[1,52],[0,-21]]){const r=rs[index];r.value=num;r.dispatchEvent(new Event("input",{bubbles:true}))}})()');
+await click('[data-key=苏灿灿]');
+await ev('waitForAtlasQueue()');
+const saved=await db();
+assert.equal(saved.layer3_adaptations.state.valence,-21);assert.equal(saved.layer3_adaptations.state.arousal,52);
+console.log('PASS rapid sliders and switching character');
+await select();await tab('narr5p');
+await input('[placeholder^=核场景标题]','春雨');
+await input('[placeholder^=核场景正文]','渡口，初见。');
+await run('添加核场景');
+assert.equal((await db()).layer4_narrative.nuclearScenes.at(-1).narrativeText,'渡口，初见。');
+await tab('lots');
+for(const [s,n] of [['O',25],['S',90]]){
+ await input('[aria-label=证据来源]',s);
+ await input('[placeholder^=构念]','冷静度');
+ await input('[placeholder^=可选量化分]',n);
+ await input('[placeholder^=具体原话]','眨眼');
+ await run('记录证据');
+}
+assert.equal((await db()).lots.discrepancies.find(x=>x.construct==='冷静度').deltaSO,65);
+await tab('projection');
+await input('[placeholder^=称呼]','阿渔');
+await input('[placeholder^=适用场景]','独处时');
+await run('添加角色专属称呼');
+assert.equal((await db()).rapport.addressLadder.at(-1).when,'独处时');
+await input('[placeholder^=每轮填表]','心里有话想说');
+await run('保存并写入');
+assert.ok(await ev('host.prompt.includes("心里有话想说")'));
+await tab('adapt');
+await input('[aria-label=成就动机数值]',91);
+await wait(120);assert.equal((await db()).layer3_adaptations.implicitMotives.nAch,91);
+await tab('narr5p');
+await input('[placeholder^=间接影响]','城中规矩');
+await wait(100);assert.equal((await db()).layer5_ecology5p.ecology.exosystem,'城中规矩');
+await ev('document.querySelector(".pa-social-graph g[role=button]").dispatchEvent(new MouseEvent("click",{bubbles:true}))');
+await wait(100);
+assert.equal(await ev('document.querySelector(".pa-phone-title").textContent'),'林清雪');
+console.log('PASS scene, LOTS, address, projection, motives, ecology, graph');
+await call('Page.reload',{ignoreCache:true});await wait(400);await until('window.previewReady');
+assert.equal((await db()).layer4_narrative.nuclearScenes.at(-1).title,'春雨');
+await ev('host.chatId="空白会话";atlas.syncCurrentChat()');await wait(180);
+await size(360,780);
+await click('[aria-label=手动添加]');
+await input('[placeholder^=输入对话]','苏梨');
+await click('.pa-roster .pa-switch input');
+await run('确认添加');
+assert.equal(await ev('document.querySelector(".pa-phone-title").textContent'),'苏梨');
+await back();await input('.pa-search input','zzz','input');await wait(60);
+assert.equal(await ev('document.querySelectorAll(".pa-char-tile").length'),0);
+assert.equal(await ev('document.querySelector(".pa-welcome").getClientRects().length'),0);
+await input('.pa-search input','','input');
+await ev('host.chat=[{name:"旁白",mes:"【苏晚】站起身来。",send_date:200}]');
+await run('扫描对话');await wait(200);
+assert.ok((await ev('atlas.getAllCharacters()')).some(c=>c.characterName==='苏晚'));
+await call('Input.dispatchKeyEvent',{type:'keyDown',key:'Escape',code:'Escape',windowsVirtualKeyCode:27});await wait(100);
+assert.equal(await ev('document.querySelector("dialog").open'),false);
+await click('.pa-wand-entry');
+assert.equal(await ev('document.querySelector("dialog").open'),true);
+console.log('PASS reload, chat switch, add, search, scan, escape and reopen');
+assert.equal(errors.length,0);
+}

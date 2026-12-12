@@ -234,7 +234,7 @@ export function syncLongTermAffectFromSources(profile, sources = {}) {
   const base = normalizeLongTermAffect(profile?.longTermAffect, profile?.rapport);
   const locks = new Set(profile?.manualLocks?.lockedPaths || []);
   const allLocked = profile?.manualLocks?.characterLocked === true;
-  const isLocked = (path) => allLocked || locks.has(path) || locks.has(`longTermAffect.${path}`);
+  const isLocked = (path) => allLocked || locks.has('longTermAffect') || locks.has(path) || locks.has(`longTermAffect.${path}`);
 
   // 变量通道优先级高于状态栏文本解析
   const fromVars = extractAttributesFromVariables(profile?.characterName, sources.hostVariables || null);

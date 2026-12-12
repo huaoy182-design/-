@@ -1,0 +1,59 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>心象图谱 · 交互样例</title>
+<style>
+  html,body { margin:0; background:#223548; font:16px system-ui; color:#c3d2e0; }
+  body { padding: 20px; } #extensions_settings2 { max-width: 320px; margin-top: 40px; }
+</style>
+<body>
+<div>心象图谱 · 独立测试环境，使用虚构人物和会话。</div>
+<div id="extensions_settings2"></div>
+<div id="extensionsMenu"></div>
+<script type="module">
+  // Run from the root of a standalone checkout, never under the host origin.
+  if (!['localhost','127.0.0.1'].includes(location.hostname) || location.pathname !== '/tests/preview.html') {
+    throw Error('仅允许在独立的本地测试站点运行');
+  }
+  const host = {
+    chatId: '长夜渡口',
+    chat: [{name: '旁白', mes: '陆梦微微一笑，说道：“晚风真好。”', send_date: 100}],
+    setExtensionPrompt(key, text) { host.prompt = text; },
+    eventSource: { on() {}, off() {} }, event_types: {},
+  };
+  window.SillyTavern = { getContext: () => host };
+  const storage = await import('../adapters/storageIdb.js');
+  const { normalizeCharacterProfile } = await import('../core/schema.js');
+  const { psycheAtlasController: atlas, initPsycheAtlas, waitForAtlasQueue } = await import('../index.js');
+  await import('../boot.js');
+  await initPsycheAtlas();
+  await atlas.syncCurrentChat();
+  const seeded = [
+    ['陆梦', 78, 83, 24, 62, 32, 85, [87,65,49,86,58,93]],
+    ['白露', 44, 51, 58, 20, 55, 33, [80,38,68,72,86,54]],
+    ['苏灿灿', 66, 45, 30, 54, 71, 84, [64,82,88,61,38,71]],
+    ['林清雪', 24, 18, 75, -37, 69, 50, [72,68,25,36,78,82]],
+  ];
+  if (!(await atlas.getAllCharacters()).length && !location.search.includes('empty')) {
+    for (const [name,affection,trust,tension,valence,arousal,energy,traits] of seeded.reverse()) {
+      const p = normalizeCharacterProfile({ characterName: name, characterKey: name,
+        chatKey: host.chatId, meta: { turnCount: 12, bootstrapSource:'local' },
+        rapport:{intimacy:affection}, longTermAffect: {affection,trust},
+        layer3_adaptations:{state:{tension,valence,arousal,energy}},
+        layer5_ecology5p:{socialNetwork:[
+          {targetName:'林清雪',roleLabel:'对手',closeness:30,tension:76},
+          {targetName:'苏灿灿',roleLabel:'挚友',closeness:84,tension:12},
+          {targetName:'白露',roleLabel:'同门',closeness:60,tension:35},
+        ].filter(r=>r.targetName!==name)},
+      });
+      Object.keys(p.layer2_traits.hexaco).forEach((k,i)=>p.layer2_traits.hexaco[k]=traits[i]);
+      await storage.saveCharacterProfile(name,p,host.chatId);
+    }
+  }
+  Object.assign(window,{atlas,host,storage,waitForAtlasQueue});
+  await atlas.openPhone();
+  window.previewReady=true;
+</script>
+</body>
+</html>

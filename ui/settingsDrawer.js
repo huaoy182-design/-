@@ -1,7 +1,7 @@
 /**
  * @fileoverview PsycheAtlas v1.3.0 极简酒馆扩展栏启动卡（#extensions_settings2 / #extensions_settings）。
  * 参照 st-yuzi-phone/modules/settings-panel.js：全部按钮与开关使用标准原生 click / change 事件，
- * 提供「📱 打开心象小手机」、总开关、悬浮球开关与「重置悬浮图标位置」按钮。
+ * 提供「打开心象图谱」、总开关、悬浮球开关与「重置悬浮图标位置」按钮。
  */
 
 import { normalizeSettings } from '../core/schema.js';
@@ -27,14 +27,16 @@ export function mountSettingsDrawer(controller) {
   root.id = 'psycheatlas-settings-root';
 
   const drawer = el('div', 'pa-ext-drawer');
-  const header = el('div', 'pa-ext-header pa-tap');
-  header.appendChild(el('b', '', '📱 PsycheAtlas 心象图谱 · v2.1.0'));
+  const header = el('button', 'pa-ext-header pa-tap');
+  header.type = 'button';
+  header.appendChild(el('b', '', '心象图谱 · PsycheAtlas 2.2'));
   const chevron = el('span', 'pa-mono', '▾');
   header.appendChild(chevron);
 
   const body = el('div', 'pa-ext-body');
   let expanded = true;
   const syncExpand = () => {
+    header.setAttribute('aria-expanded', String(expanded));
     body.classList.toggle('pa-hidden', !expanded);
     chevron.textContent = expanded ? '▾' : '▸';
   };
@@ -45,7 +47,7 @@ export function mountSettingsDrawer(controller) {
   });
 
   const btnOpenPhone = /** @type {HTMLButtonElement} */ (
-    el('button', 'pa-btn pa-btn-primary pa-btn-full pa-tap', '📱 打开心象小手机')
+    el('button', 'pa-btn pa-btn-primary pa-btn-full pa-tap', '打开心象图谱')
   );
   btnOpenPhone.type = 'button';
   body.appendChild(btnOpenPhone);
@@ -64,13 +66,13 @@ export function mountSettingsDrawer(controller) {
   body.appendChild(swHud.lbl);
 
   const btnResetOrb = /** @type {HTMLButtonElement} */ (
-    el('button', 'pa-btn pa-btn-full pa-tap', '📍 重置悬浮图标位置')
+    el('button', 'pa-btn pa-btn-full pa-tap', '重置悬浮图标位置')
   );
   btnResetOrb.type = 'button';
   body.appendChild(btnResetOrb);
 
   body.appendChild(
-    el('div', 'pa-muted', '提示：按当前聊天自动隔离，仅识别对话中出场的人物并比对世界书完善五层属性；绝不读取角色卡到界面。'),
+    el('div', 'pa-muted', '人物档案按聊天隔离，可从对话和世界书补全。'),
   );
 
   drawer.appendChild(header);

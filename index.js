@@ -89,7 +89,7 @@ import {
 import { forceOpenAndResetModal, mountFloatingModal, resetFloatingOrbPosition } from './ui/floatingModal.js';
 import { mountSettingsDrawer } from './ui/settingsDrawer.js';
 
-const UI_VERSION = '2.1.0';
+const UI_VERSION = '2.2.0';
 
 function makeTurnEventId(lastMsg) {
   const raw = String(lastMsg?.content || '');
@@ -168,16 +168,17 @@ function notifyListeners() {
 
 export function getRuntimeSnapshot() {
   const chatIdentity = getCurrentChatIdentity();
+  const here = runtime.currentChatKey === chatIdentity.chatKey;
   return {
     initialized: runtime.initialized,
     settings: normalizeSettings(runtime.settings),
     chatKey: chatIdentity.chatKey,
     chatIdentity,
-    activeCharacterKey: runtime.activeCharacterKey,
-    activeProfile: runtime.activeProfile ? normalizeCharacterProfile(runtime.activeProfile) : null,
-    lastInjectedPrompt: runtime.lastInjectedPrompt,
-    lastInjectionMeta: runtime.lastInjectionMeta,
-    lastLivelinessTrace: runtime.lastLivelinessTrace,
+    activeCharacterKey: here ? runtime.activeCharacterKey : null,
+    activeProfile: here && runtime.activeProfile ? normalizeCharacterProfile(runtime.activeProfile) : null,
+    lastInjectedPrompt: here ? runtime.lastInjectedPrompt : '',
+    lastInjectionMeta: here ? runtime.lastInjectionMeta : null,
+    lastLivelinessTrace: here ? runtime.lastLivelinessTrace : null,
     statusMessage: runtime.statusMessage,
     lastError: runtime.lastError,
   };
@@ -187,6 +188,27 @@ export function subscribe(listener) {
   if (typeof listener !== 'function') return () => {};
   runtime.listeners.add(listener);
   return () => runtime.listeners.delete(listener);
+}
+
+function clearInjection() {
+  runtime.activeCharacterKey = null;
+  runtime.activeProfile = null;
+  runtime.lastInjectedPrompt = '';
+  runtime.lastInjectionMeta = null;
+  runtime.lastLivelinessTrace = null;
+  injectDirectorPrompt('', 1);
+}
+
+function alignAffect(profile, sync) {
+  const locks = new Set(profile.manualLocks?.lockedPaths);
+  const rapport = { ...profile.rapport };
+  const affect = sync.longTermAffect;
+  for (const [axis, mirror] of [['affection', 'intimacy'], ['dependence', 'dependence']]) {
+    if (sync.syncedCoreKeys.includes(axis) && !locks.has('rapport') && !locks.has('rapport.' + mirror)) {
+      rapport[mirror] = affect[axis];
+    }
+  }
+  return { ...profile, longTermAffect: affect, rapport };
 }
 
 function syncLiveInjectionIfActive(savedProfile) {
@@ -309,6 +331,18 @@ async function runSplitAIBootstrap(settings, characterName, primaryLore, related
   };
 }
 
+// A late model response must not recreate a deleted profile or replace its namesake.
+async function readLiveTarget(key, chatKey, original = null) {
+  const latest = await getCharacterProfile(key, { chatKey, requireExisting: true });
+  if (!latest || chatKey !== getCurrentChatKey()) return null;
+  if (original && original.meta.createdAt !== latest.meta.createdAt) return null;
+  return latest;
+}
+
+function staleTarget() {
+  return { ok: false, skipped: true, profile: null, message: '人物或会话已改变，已丢弃旧结果' };
+}
+
 /**
  * 纯世界书比对：为指定人物完善五层现代心理学画像（绝不读取酒馆角色卡正文）。
  * @param {string | null} [characterKeyOverride]
@@ -324,8 +358,12 @@ export async function bootstrapCharacter(characterKeyOverride = null, force = fa
 
   const runCore = async () => {
     const settings = await ensureSettings();
-    const profile = await getCharacterProfile(targetKey, { chatKey });
+    const profile = await readLiveTarget(targetKey, chatKey);
+    if (!profile) return staleTarget();
 
+    if (profile.manualLocks?.characterLocked) {
+      return { ok: false, skipped: true, message: '人物已锁定，请先解除整人锁再比对世界书', profile };
+    }
     if (!force && profile.meta.bootstrappedAt !== null) {
       return { ok: true, skipped: true, message: '该人物已完成五层心理建档', profile };
     }
@@ -343,8 +381,10 @@ export async function bootstrapCharacter(characterKeyOverride = null, force = fa
     const primaryLore = [lore?.primaryText || '', excerpt].filter(Boolean).join('\n\n').slice(0, 7500);
     const relatedLore = (lore?.relatedText || '').slice(0, 2200);
 
+    if (chatKey !== getCurrentChatKey()) return staleTarget();
     if (!primaryLore && !relatedLore) {
-      const savedPlain = await saveCharacterProfile(targetKey, profile, chatKey);
+      const savedPlain = await readLiveTarget(targetKey, chatKey, profile);
+      if (!savedPlain) return staleTarget();
       syncLiveInjectionIfActive(savedPlain);
       runtime.statusMessage =
         lore?.totalWorldEntries === 0
@@ -393,9 +433,11 @@ export async function bootstrapCharacter(characterKeyOverride = null, force = fa
     }
 
     // 重新读取最新档案合并，防止等待 AI 期间用户的手动锁定/编辑被旧快照覆盖
-    const latestProfile = (await hasCharacterProfile(targetKey, chatKey))
-      ? await getCharacterProfile(targetKey, { chatKey })
-      : profile;
+    const latestProfile = await readLiveTarget(targetKey, chatKey, profile);
+    if (!latestProfile) return staleTarget();
+    if (latestProfile.manualLocks?.characterLocked) {
+      return { ok: false, skipped: true, message: '人物已锁定，未覆盖档案', profile: latestProfile };
+    }
     const merged = payload ? applyFiveLayerBootstrap(latestProfile, payload, { now: nowMs, source }) : latestProfile;
     if (!merged.liveProjection?.manualOverride) {
       const proj = synthesizeLiveProjection(merged);
@@ -457,7 +499,10 @@ export async function bootstrapCharacter(characterKeyOverride = null, force = fa
  */
 export async function compileChatWorldPrimitives(options = {}) {
   const chatKey = options?.chatKey || getCurrentChatKey();
-  const capturedRecentText = getRecentMessages(4).map((m) => m.content).join('\n');
+  if (chatKey !== getCurrentChatKey() && !options.loreTextOverride) {
+    return { ok: false, count: 0, message: '当前会话已改变，请重新编译' };
+  }
+  const capturedRecentText = (chatKey === getCurrentChatKey() ? getRecentMessages(4) : []).map((m) => m.content).join('\n');
   const settings = await ensureSettings();
 
   if (!settings.api.baseUrl || !settings.api.model) {
@@ -575,18 +620,16 @@ export async function syncCurrentChat() {
     runtime.currentChatKey = chatKey;
 
     if (changed) {
-      runtime.activeCharacterKey = null;
-      runtime.activeProfile = null;
-      injectDirectorPrompt('', 1);
+      clearInjection();
     }
 
     const chars = await listAllCharacters(chatKey);
+    if (chatKey !== getCurrentChatKey()) return { chatKey, characters: chars };
     if (runtime.activeCharacterKey) {
       const stillExists = chars.find((c) => c.characterKey === runtime.activeCharacterKey) || null;
       runtime.activeProfile = stillExists;
       if (!stillExists) {
-        runtime.activeCharacterKey = null;
-        injectDirectorPrompt('', 1);
+        clearInjection();
       }
     }
     notifyListeners();
@@ -628,9 +671,7 @@ export async function deleteCharacterProfile(characterKey, chatKeyOverride = nul
   return enqueueTask(async () => {
     await deleteCharacterStorage(key, chatKey);
     if (runtime.currentChatKey === chatKey && runtime.activeCharacterKey === key) {
-      runtime.activeCharacterKey = null;
-      runtime.activeProfile = null;
-      injectDirectorPrompt('', 1);
+      clearInjection();
     }
     runtime.statusMessage = '已移除该人物档案';
     notifyListeners();
@@ -650,12 +691,14 @@ export async function psycheAtlasIntercept(chat, contextSize, abort, type) {
     syncCoexistenceFlags(settings.enabled);
 
     if (!settings.enabled) {
-      injectDirectorPrompt('', 1);
+      clearInjection();
       return;
     }
 
     const chatKey = getCurrentChatKey();
+    if (runtime.currentChatKey !== chatKey) clearInjection();
     runtime.currentChatKey = chatKey;
+    const stale = () => getCurrentChatKey() !== chatKey || !runtime.settings.enabled;
 
     const rawMsgs = Array.isArray(chat) && chat.length > 0 ? chat.slice(-6) : getRecentMessages(6);
     const normalizedMsgs = rawMsgs
@@ -665,13 +708,14 @@ export async function psycheAtlasIntercept(chat, contextSize, abort, type) {
         content: typeof m?.mes === 'string' ? m.mes.trim() : typeof m?.content === 'string' ? m.content.trim() : '',
       }))
       .filter((m) => m.content);
-    const recentText = normalizedMsgs.map((m) => m.content).join('\n');
+    const recentText = normalizedMsgs.map((m) => extractStoryProse(m.content)).join('\n');
 
     let allEnrolled = await listAllCharacters(chatKey);
 
     // 若开启新人物自动识别导入：在发送前先用本地世界书比对，仅当新人物确实在对话中出场才建档
     if (settings.autoEnrollOnChat && normalizedMsgs.length > 0) {
       const worldEntries = await loadAllActiveWorldInfoEntries();
+      if (stale()) return;
       const newlyDiscovered = discoverLocalNewCharacters(normalizedMsgs, allEnrolled, worldEntries).filter((c) =>
         isCandidateEvidencedInDialogue(c, normalizedMsgs),
       );
@@ -699,16 +743,17 @@ export async function psycheAtlasIntercept(chat, contextSize, abort, type) {
       }
     }
 
+    if (stale()) return;
     if (allEnrolled.length === 0) {
-      injectDirectorPrompt('', 1);
+      clearInjection();
+      notifyListeners();
       return;
     }
 
     // 严格只注入当前场景（最近 2 条正文）中真正在场的人物，不在场的人物绝不注入提示词！
     const present = detectPresentCharacters(normalizedMsgs, allEnrolled, '', { strictCurrentScene: true });
     if (present.length === 0) {
-      injectDirectorPrompt('', 1);
-      runtime.lastInjectedPrompt = '';
+      clearInjection();
       runtime.lastInjectionMeta = {
         ok: true,
         chars: 0,
@@ -723,7 +768,7 @@ export async function psycheAtlasIntercept(chat, contextSize, abort, type) {
     }
 
     // 防止在异步等待期间用户切换到了别的聊天
-    if (getCurrentChatKey() !== chatKey) return;
+    if (stale()) return;
 
     const targets = present.slice(0, 2);
     const nowMs = Date.now();
@@ -732,24 +777,23 @@ export async function psycheAtlasIntercept(chat, contextSize, abort, type) {
 
     // 生成前先对在场人物执行角色卡/状态栏长期属性实时同步（有则同步，无则保持自主演化）
     for (const prof of targets) {
+      if (prof.manualLocks?.characterLocked) continue;
       const syncRes = syncLongTermAffectFromSources(prof, {
         hostVariables,
         recentMessages: normalizedMsgs,
         nowMs,
       });
       if (syncRes.syncedCoreKeys.length > 0 || syncRes.syncedExtraKeys.length > 0) {
-        prof.longTermAffect = syncRes.longTermAffect;
-        prof.rapport = {
-          ...prof.rapport,
-          intimacy: syncRes.longTermAffect.affection,
-          dependence: syncRes.longTermAffect.dependence,
-        };
+        Object.assign(prof, alignAffect(prof, syncRes));
         await saveCharacterProfile(prof.characterKey, prof, chatKey);
       }
     }
 
     const primaryTarget = targets[0];
-    if (!primaryTarget.rapport?.lifeSlice?.text || primaryTarget.rapport.lifeSlice.date !== todayStr) {
+    let savePrimary = false;
+    if (!primaryTarget.manualLocks?.characterLocked &&
+        (!primaryTarget.rapport?.lifeSlice?.text || primaryTarget.rapport.lifeSlice.date !== todayStr)) {
+      savePrimary = true;
       primaryTarget.rapport = {
         ...primaryTarget.rapport,
         lifeSlice: synthesizeDailyLifeSlice(primaryTarget, todayStr),
@@ -773,12 +817,14 @@ export async function psycheAtlasIntercept(chat, contextSize, abort, type) {
       recentText,
     });
     await saveChatLiveliness(chatKey, livePlan.nextChatLiveliness);
-    if (livePlan.addressChoice?.term && livePlan.addressChoice.term !== primaryTarget.rapport?.lastAddressTerm) {
+    if (!primaryTarget.manualLocks?.characterLocked && livePlan.addressChoice?.term && livePlan.addressChoice.term !== primaryTarget.rapport?.lastAddressTerm) {
       primaryTarget.rapport = { ...primaryTarget.rapport, lastAddressTerm: livePlan.addressChoice.term };
-      await saveCharacterProfile(primaryTarget.characterKey, primaryTarget, chatKey);
+      savePrimary = true;
     }
+    if (savePrimary) await saveCharacterProfile(primaryTarget.characterKey, primaryTarget, chatKey);
+    if (stale()) return;
 
-    const perBudget = Math.floor(settings.maxPromptChars / targets.length);
+    const perBudget = Math.floor((settings.maxPromptChars - (targets.length - 1) * 2) / targets.length);
     const blocks = targets
       .map((prof, idx) => {
         if (idx === 0) {
@@ -833,6 +879,7 @@ export async function psycheAtlasIntercept(chat, contextSize, abort, type) {
     notifyListeners();
   } catch (err) {
     console.warn('[PsycheAtlas] intercept safely bypassed error:', err);
+    clearInjection();
     runtime.lastError = err instanceof Error ? err.message : String(err);
     notifyListeners();
   }
@@ -843,13 +890,17 @@ export async function psycheAtlasIntercept(chat, contextSize, abort, type) {
  * 1. 自动从当前聊天对话识别新出场的具名人物（彻底脱离角色卡），导入当前聊天隔离空间并比对全部世界书完善五层画像；
  * 2. 评估本轮事件线索与 LOTS 证据，更新在场已录入人物的动态状态。
  */
-export async function runPostTurnEvaluation() {
+export async function runPostTurnEvaluation(options = {}) {
   const capturedChatKey = getCurrentChatKey();
+  const recentMessages = getRecentMessages(10);
+  const hostVariables = readHostVariables();
   return enqueueTask(async () => {
     const settings = await ensureSettings();
     if (!settings.enabled) return { ok: false, imported: [], message: '心象引擎已暂停' };
 
-    const recentMessages = getRecentMessages(10);
+    if (getCurrentChatKey() !== capturedChatKey) {
+      return { ok: false, imported: [], message: '会话已切换，已跳过旧会话的排队任务' };
+    }
     if (recentMessages.length === 0) {
       return { ok: false, imported: [], message: '当前聊天尚无对话内容可扫描' };
     }
@@ -859,7 +910,7 @@ export async function runPostTurnEvaluation() {
 
     // 1. 新角色自动识别导入 + 比对世界书完善五层画像（严格限定于当前对话实际出场人物）
     const newlyImportedNames = [];
-    if (settings.autoEnrollOnChat) {
+    if (settings.autoEnrollOnChat || options.scanOnly) {
       /** @type {Array<{ name: string, aliases: string[], dialogueExcerpt: string }>} */
       let discovered = [];
       if (settings.api.baseUrl && settings.api.model) {
@@ -950,6 +1001,11 @@ export async function runPostTurnEvaluation() {
     }
 
     // 严格只更新当前场景（最近 2 条正文）中真正在场的人物，绝不把不在场人物的日志一起刷脏！
+    if (options.scanOnly) {
+      const message = newlyImportedNames.length ? '已添加 ' + newlyImportedNames.join('、') : '没有发现新的出场人物';
+      notifyListeners();
+      return { ok: true, imported: newlyImportedNames, message };
+    }
     const present = detectPresentCharacters(recentMessages, allKnown, '', { strictCurrentScene: true });
     if (present.length === 0) {
       const msg =
@@ -1028,10 +1084,13 @@ export async function runPostTurnEvaluation() {
         ? extractInnerThoughtTag(lastAssistantMsg.content)
         : { found: false, thought: '' };
 
-    const hostVariables = readHostVariables();
     const names = [];
     for (let pIdx = 0; pIdx < present.length; pIdx += 1) {
       let prof = present[pIdx];
+      if (prof.manualLocks?.characterLocked) {
+        names.push(prof.characterName + '(手动锁定)');
+        continue;
+      }
       // 回复落地后优先同步角色卡变量/最新状态栏中的长期属性，确保已同步字段不被重复加减
       const preSync = syncLongTermAffectFromSources(prof, {
         hostVariables,
@@ -1039,20 +1098,7 @@ export async function runPostTurnEvaluation() {
         nowMs,
       });
       if (preSync.syncedCoreKeys.length > 0 || preSync.syncedExtraKeys.length > 0) {
-        prof = {
-          ...prof,
-          longTermAffect: preSync.longTermAffect,
-          rapport: {
-            ...prof.rapport,
-            intimacy: preSync.longTermAffect.affection,
-            dependence: preSync.longTermAffect.dependence,
-          },
-        };
-      }
-      if (prof.manualLocks?.characterLocked) {
-        await saveCharacterProfile(prof.characterKey, prof, capturedChatKey);
-        names.push(`${prof.characterName}(手动锁定)`);
-        continue;
+        prof = alignAffect(prof, preSync);
       }
       let ev = aiEventMap.get(prof.characterKey);
       if (!ev) {
@@ -1192,7 +1238,8 @@ export async function resynthesizeLiveProjection(characterKey, chatKeyOverride =
     return { ok: false, source: 'local', profile: null, message: '未选中有效人物' };
   }
   const settings = await ensureSettings();
-  const current = await getCharacterProfile(key, { chatKey });
+  const current = await readLiveTarget(key, chatKey);
+  if (!current) return staleTarget();
   const recentMessages = getRecentMessages(4);
   const nowMs = Date.now();
   let innerThought = '';
@@ -1223,9 +1270,13 @@ export async function resynthesizeLiveProjection(characterKey, chatKeyOverride =
   }
 
   // 重新读取最新档案，只覆盖 liveProjection，绝不撤销等待期间的性格底色锁或其他手动编辑
-  const latest = (await hasCharacterProfile(key, chatKey))
-    ? await getCharacterProfile(key, { chatKey })
-    : current;
+  const latest = await readLiveTarget(key, chatKey, current);
+  if (!latest) return staleTarget();
+  if (latest.liveProjection.updatedAt !== current.liveProjection.updatedAt ||
+      latest.liveProjection.innerThought !== current.liveProjection.innerThought ||
+      latest.liveProjection.nextBehavior !== current.liveProjection.nextBehavior) {
+    return { ok: false, skipped: true, message: '心声已更新，已保留最新内容', profile: latest };
+  }
   const fallback = synthesizeLiveProjection(latest);
   const nextProf = normalizeCharacterProfile(
     {
@@ -1255,11 +1306,13 @@ export async function resynthesizeLiveProjection(characterKey, chatKeyOverride =
 }
 
 export async function applyManualInjectionNow(characterKey) {
-  const settings = await ensureSettings();
   const chatKey = getCurrentChatKey();
+  const settings = await ensureSettings();
   const key = normalizeCharacterKey(characterKey || runtime.activeCharacterKey || '');
   if (!key || key === 'default_character') return '';
+  if (!settings.enabled || !await hasCharacterProfile(key, chatKey)) return '';
   const prof = await getCharacterProfile(key, { chatKey });
+  if (getCurrentChatKey() !== chatKey || !runtime.settings.enabled) return '';
   runtime.currentChatKey = chatKey;
   runtime.activeCharacterKey = prof.characterKey;
   runtime.activeProfile = prof;
@@ -1286,7 +1339,7 @@ export async function updateSettings(nextSettings) {
   runtime.settings = saved;
   runtime.settingsLoaded = true;
   syncCoexistenceFlags(saved.enabled);
-  if (!saved.enabled) injectDirectorPrompt('', 1);
+  if (!saved.enabled) clearInjection();
   runtime.statusMessage = 'PsycheAtlas 配置已保存并生效';
   notifyListeners();
   return saved;
@@ -1317,9 +1370,7 @@ export async function purgeNonPersonProfiles() {
         await deleteCharacterStorage(c.characterKey, chatKey);
         removed.push(c.characterName);
         if (runtime.currentChatKey === chatKey && runtime.activeCharacterKey === c.characterKey) {
-          runtime.activeCharacterKey = null;
-          runtime.activeProfile = null;
-          injectDirectorPrompt('', 1);
+          clearInjection();
         }
       }
     }
@@ -1377,6 +1428,8 @@ export const psycheAtlasController = Object.freeze({
     const r = await importAllBackup(txt);
     if (r.ok) {
       runtime.settings = await getSettings();
+      syncCoexistenceFlags(runtime.settings.enabled);
+      clearInjection();
       await syncCurrentChat();
       notifyListeners();
     }

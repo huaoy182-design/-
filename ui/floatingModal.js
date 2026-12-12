@@ -1,14 +1,7 @@
-/**
- * @fileoverview PsycheAtlas v1.3.0 清爽小手机（Mini-Phone）界面 + 高对比度可拖拽悬浮图标。
- *
- * 体验契约（参照 st-yuzi-phone 经过手机端实战验证的交互实现）：
- * 1. 高对比度 52px 圆形 SVG 悬浮图标，采用 Pointer Events（setPointerCapture + 6px 拖拽阈值）实现单手拖拽与轻点开关，默认开启且支持一键重置位置；
- * 2. 所有普通按钮统一采用原生 click 事件 + touch-action: manipulation，彻底根除手机端按钮点不动问题；
- * 3. 按当前 SillyTavern 聊天会话自动隔离人物名录，绝不将角色卡读取到界面，仅识别对话中出场的人物并比对世界书完善五层属性；
- * 4. 设置页内置「📚 索引当前世界书」与「🔍 自动索引可用模型名 (/models)」诊断按钮，所有操作均有实时状态反馈。
- */
-
+/** PsycheAtlas · responsive roster and profile editor. */
+import { icon, labelButton, rosterEntry, createPortrait } from './atlasView.js';
 import {
+  EVENT_CUE_TYPES,
   GROSS_STAGES,
   GROSS_STAGE_KEYS,
   HEXACO_KEYS,
@@ -48,16 +41,6 @@ const ORB_POS_STORAGE_KEY = 'pa_orb_pos_v2';
 const ORB_SIZE = 52;
 const ORB_DRAG_THRESHOLD = 6;
 
-const ORB_SVG_MARKUP =
-  '<svg class="pa-fab-orb-svg" viewBox="0 0 28 28" fill="none" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">' +
-  '<circle cx="14" cy="14" r="10.5" stroke="#ffffff" stroke-width="1.6" stroke-opacity="0.92"/>' +
-  '<path d="M14 5.5V9.2M14 18.8V22.5M5.5 14H9.2M18.8 14H22.5" stroke="#ffffff" stroke-width="1.5" stroke-linecap="round" stroke-opacity="0.85"/>' +
-  '<path d="M10.2 17.4L14 9.8L17.8 17.4L14 15.2L10.2 17.4Z" fill="#ffffff" fill-opacity="0.95"/>' +
-  '<circle cx="14" cy="9.8" r="1.7" fill="#fde047"/>' +
-  '<circle cx="10.2" cy="17.4" r="1.5" fill="#67e8f9"/>' +
-  '<circle cx="17.8" cy="17.4" r="1.5" fill="#c4b5fd"/>' +
-  '</svg>';
-
 function el(tag, className = '', text = '') {
   const n = document.createElement(tag);
   if (className) n.className = className;
@@ -81,15 +64,6 @@ function splitList(text) {
     .filter(Boolean);
 }
 
-function formatClockNow() {
-  const d = new Date();
-  return `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
-}
-
-/**
- * 参照 st-yuzi-phone：普通按钮统一使用原生 click + touch-action: manipulation，
- * 绝不在 touchend 上调用 preventDefault()，避免手机端滚动误触或吞掉点击事件。
- */
 function bindMobileSafeTap(target, handler) {
   if (!target || typeof target.addEventListener !== 'function' || typeof handler !== 'function') return;
   if (target.classList) target.classList.add('pa-tap');
@@ -140,7 +114,7 @@ function createPrecisionSlider({
   /** @type {HTMLButtonElement | null} */
   let lockBtn = null;
   if (lockPath) {
-    lockBtn = /** @type {HTMLButtonElement} */ (el('button', 'pa-lock-btn', '🔓'));
+    lockBtn = el('button', 'pa-lock-btn');
     lockBtn.type = 'button';
     lockBtn.title = '单独锁定/解锁此项';
     bindMobileSafeTap(lockBtn, () => onToggleLock && onToggleLock(lockPath));
@@ -152,7 +126,9 @@ function createPrecisionSlider({
   numInput.min = String(min);
   numInput.max = String(max);
   numInput.step = String(step);
-  numInput.style.color = color;
+  card.style.setProperty('--axis', color);
+  numInput.setAttribute('aria-label', label + '数值');
+  numInput.step = '0.1';
   right.appendChild(numInput);
   head.appendChild(right);
 
@@ -166,7 +142,8 @@ function createPrecisionSlider({
   range.min = String(min);
   range.max = String(max);
   range.step = String(step);
-  range.style.accentColor = color;
+  range.setAttribute('aria-label', label);
+  range.step = '0.1';
   const btnP1 = /** @type {HTMLButtonElement} */ (el('button', 'pa-step-btn', '+1'));
   btnP1.type = 'button';
   const btnP5 = /** @type {HTMLButtonElement} */ (el('button', 'pa-step-btn', '+5'));
@@ -186,13 +163,14 @@ function createPrecisionSlider({
   const emit = (raw, debounce) => {
     const v = round1(clamp(raw, min, max, currentVal));
     currentVal = v;
-    if (document.activeElement !== range) range.value = String(Math.round(v));
-    if (document.activeElement !== numInput) numInput.value = fmtScore(v);
+    if (document.activeElement !== range || Number(range.value) !== v) range.value = String(v);
+    numInput.value = fmtScore(v);
+    card.style.setProperty('--progress', ((v - min) * 100 / (max - min)) + '%');
     onValue(v, debounce);
   };
 
   range.addEventListener('input', () => emit(Number(range.value), true));
-  numInput.addEventListener('change', () => emit(Number(numInput.value), false));
+  numInput.addEventListener('change', () => emit(numInput.value === '' ? currentVal : Number(numInput.value), false));
   bindMobileSafeTap(btnM5, () => emit(currentVal - 5, true));
   bindMobileSafeTap(btnM1, () => emit(currentVal - 1, true));
   bindMobileSafeTap(btnP1, () => emit(currentVal + 1, true));
@@ -202,12 +180,16 @@ function createPrecisionSlider({
     el: card,
     sync(val, isLocked = false) {
       currentVal = Number.isFinite(val) ? val : 0;
-      if (document.activeElement !== range) range.value = String(Math.round(currentVal));
+      if (document.activeElement !== range) range.value = String(currentVal);
+      card.style.setProperty('--progress', ((currentVal - min) * 100 / (max - min)) + '%');
       if (document.activeElement !== numInput) numInput.value = fmtScore(currentVal);
       if (lockBtn) {
         card.classList.toggle('pa-slider-card-locked', isLocked);
         lockBtn.classList.toggle('pa-lock-btn-active', isLocked);
-        lockBtn.textContent = isLocked ? '🔒' : '🔓';
+        if (lockBtn.getAttribute('aria-pressed') !== String(isLocked)) {
+          lockBtn.setAttribute('aria-pressed', String(isLocked));
+          labelButton(lockBtn, isLocked ? 'lock' : 'unlock', (isLocked ? '解锁' : '锁定') + label, true);
+        }
       }
     },
   };
@@ -234,8 +216,8 @@ export function mountFloatingModal(controller) {
   fabOrb.id = 'pa-fab-orb';
   fabOrb.type = 'button';
   fabOrb.title = 'PsycheAtlas 心象图谱（拖拽移动 / 点击打开）';
-  fabOrb.setAttribute('aria-label', '打开 PsycheAtlas 心象小手机');
-  fabOrb.innerHTML = ORB_SVG_MARKUP;
+  fabOrb.setAttribute('aria-label', '打开心象图谱');
+  fabOrb.append(icon('atlas'));
 
   const fabBadge = el('span', 'pa-fab-orb-badge pa-hidden', '0');
   fabOrb.appendChild(fabBadge);
@@ -319,72 +301,50 @@ export function mountFloatingModal(controller) {
 
   applyOrbState(normalizeSettings(controller.getRuntimeSnapshot().settings).showFloatingHud !== false);
 
-  // ==================== 2. 清爽小手机居中弹窗 ====================
-  const modalBackdrop = el('div', 'pa-hud-root pa-hidden');
+  // ==================== 2. 清爽面板居中弹窗 ====================
+  const modalBackdrop = el('dialog', 'pa-hud-root pa-hidden');
   modalBackdrop.id = 'pa-modal-backdrop';
 
   const phoneFrame = el('div', 'pa-phone-frame');
-  phoneFrame.style.cssText =
-    'width:min(392px,calc(100vw - 22px)) !important;height:min(82vh,690px) !important;max-height:calc(100vh - 24px) !important;' +
-    'display:flex !important;flex-direction:column !important;overflow:hidden !important;' +
-    'border-radius:30px !important;border:1.5px solid rgba(255,255,255,0.16) !important;' +
-    'background:linear-gradient(175deg,rgba(15,23,42,0.97),rgba(17,24,39,0.98)) !important;' +
-    'color:#f1f5f9 !important;box-shadow:0 26px 64px rgba(0,0,0,0.82),inset 0 1px 0 rgba(255,255,255,0.1) !important;' +
-    'box-sizing:border-box !important;pointer-events:auto !important;';
-
-  let modalOpenedAt = 0;
-
+  modalBackdrop.setAttribute('aria-label', '心象图谱');
+  modalBackdrop.setAttribute('aria-modal', 'true');
+  const wide = window.matchMedia('(min-width: 820px)');
+  let opener = null;
   const setModalOpen = (open) => {
-    if (open) modalOpenedAt = Date.now();
+    if (open && !modalBackdrop.open) opener = document.activeElement;
     modalBackdrop.classList.toggle('pa-hidden', !open);
-    if (open && document.body && document.body.lastElementChild !== modalBackdrop) {
-      document.body.appendChild(modalBackdrop);
+    if (open && !modalBackdrop.open) {
+      if (modalBackdrop.showModal) modalBackdrop.showModal();
+      else modalBackdrop.setAttribute('open', '');
+      btnClosePhone.focus({ preventScroll: true });
+    } else if (!open && modalBackdrop.open) {
+      if (modalBackdrop.close) modalBackdrop.close();
+      else modalBackdrop.removeAttribute('open');
+      if (opener?.isConnected) opener.focus({ preventScroll: true });
     }
-    let topPx = 0;
-    let leftPx = 0;
-    let vpW = '100vw';
-    let heightRules = 'height:100vh !important;height:100dvh !important;';
-    if (open && typeof window !== 'undefined' && document.body) {
-      try {
-        const cs = window.getComputedStyle(document.body);
-        const trapped =
-          (cs.transform && cs.transform !== 'none') ||
-          (cs.filter && cs.filter !== 'none') ||
-          (cs.backdropFilter && cs.backdropFilter !== 'none');
-        if (trapped) {
-          const br = document.body.getBoundingClientRect();
-          topPx = Math.round(-br.top);
-          leftPx = Math.round(-br.left);
-          vpW = `${window.innerWidth}px`;
-          heightRules = `height:${window.innerHeight}px !important;`;
-        }
-      } catch {
-        // ignore
-      }
-    }
-    modalBackdrop.style.cssText =
-      `position:fixed !important;top:${topPx}px !important;left:${leftPx}px !important;` +
-      `width:${vpW} !important;${heightRules}` +
-      'z-index:2147483646 !important;background:rgba(2,6,23,0.68) !important;' +
-      'backdrop-filter:blur(6px) !important;padding:10px !important;box-sizing:border-box !important;' +
-      'align-items:center !important;justify-content:center !important;' +
-      'visibility:visible !important;opacity:1 !important;pointer-events:auto !important;' +
-      `display:${open ? 'flex' : 'none'} !important;`;
   };
+  const dismiss = () => {
+    flushChanges();
+    isOpen = false;
+    setModalOpen(false);
+    fabOrb.classList.remove('pa-active');
+  };
+  modalBackdrop.addEventListener('cancel', (event) => {
+    event.preventDefault();
+    dismiss();
+  });
   setModalOpen(false);
   modalBackdrop.appendChild(phoneFrame);
   document.body.appendChild(modalBackdrop);
 
   modalBackdrop.addEventListener('click', (e) => {
-    if (e.target === modalBackdrop) {
-      isOpen = false;
-      setModalOpen(false);
-    }
+    if (e.target === modalBackdrop) dismiss();
   });
 
-  // --- 小手机顶部状态栏 ---
+  // 顶部状态栏
   const statusBar = el('div', 'pa-phone-statusbar');
-  const clockEl = el('span', '', formatClockNow());
+  const brand = el('div', 'pa-brand');
+  brand.append(icon('atlas'), el('b', '', '心象图谱'), el('span', '', 'PsycheAtlas'));
   const dynamicPill = el('span', 'pa-phone-pill');
   const pillDot = el('span', 'pa-phone-dot');
   const pillLabel = el('span', '', '心象运行中');
@@ -392,15 +352,13 @@ export function mountFloatingModal(controller) {
   dynamicPill.appendChild(pillLabel);
   const btnClosePhone = /** @type {HTMLButtonElement} */ (el('button', 'pa-phone-icon-btn', '×'));
   btnClosePhone.type = 'button';
-  btnClosePhone.style.minWidth = '28px';
-  btnClosePhone.style.minHeight = '28px';
-  btnClosePhone.style.padding = '0';
-  statusBar.appendChild(clockEl);
+  labelButton(btnClosePhone, 'close', '关闭图谱', true);
+  statusBar.appendChild(brand);
   statusBar.appendChild(dynamicPill);
   statusBar.appendChild(btnClosePhone);
   phoneFrame.appendChild(statusBar);
 
-  // --- 小手机统一清爽导航栏 ---
+  // --- 面板统一清爽导航栏 ---
   const navBar = el('div', 'pa-phone-nav');
   const navLeftWrap = el('div', 'pa-btn-row');
   const btnNavBack = /** @type {HTMLButtonElement} */ (el('button', 'pa-phone-icon-btn pa-hidden', '‹ 返回'));
@@ -423,11 +381,17 @@ export function mountFloatingModal(controller) {
   navRightWrap.appendChild(btnNavDelete);
   navBar.appendChild(navLeftWrap);
   navBar.appendChild(navRightWrap);
-  phoneFrame.appendChild(navBar);
+  labelButton(btnNavBack, 'back', '返回名录', true);
+  labelButton(btnNavAdd, 'add', '添加人物');
+  labelButton(btnNavSettings, 'tune', '设置');
+  labelButton(btnNavDelete, 'trash', '删除档案', true);
+  const desk = el('div', 'pa-desk');
+  phoneFrame.appendChild(desk);
 
   // --- 顶部内联操作反馈条（确保每次点按钮都有清晰可见的即时响应） ---
   const inlineToast = el('div', 'pa-toast pa-hidden', '');
   inlineToast.id = 'pa-inline-toast';
+  inlineToast.setAttribute('role', 'status');
   phoneFrame.appendChild(inlineToast);
   /** @type {ReturnType<typeof setTimeout> | null} */
   let toastTimer = null;
@@ -442,23 +406,22 @@ export function mountFloatingModal(controller) {
     }, 4200);
   };
 
-  // --- 小手机屏幕滚动内容区 ---
+  // --- 面板屏幕滚动内容区 ---
   const scrollWrap = el('div', 'pa-modal-scroll');
-  phoneFrame.appendChild(scrollWrap);
+  const viewHome = el('aside', 'pa-roster');
+  const viewDetail = el('div', 'pa-detail pa-hidden');
+  const viewSettings = el('div', 'pa-settings pa-hidden');
+  const main = el('div', 'pa-main');
+  const welcome = el('div', 'pa-welcome');
+  main.append(navBar, scrollWrap);
+  desk.append(viewHome, main);
+  scrollWrap.append(welcome, viewDetail, viewSettings);
+  const chatName = el('div', 'pa-chat-name');
+  const sidebarTop = el('div', 'pa-sidebar-top');
+  sidebarTop.append(chatName, btnNavSettings);
+  viewHome.append(sidebarTop);
 
-  const viewHome = el('div', 'pa-stack');
-  const viewDetail = el('div', 'pa-stack pa-hidden');
-  const viewSettings = el('div', 'pa-stack pa-hidden');
-  scrollWrap.appendChild(viewHome);
-  scrollWrap.appendChild(viewDetail);
-  scrollWrap.appendChild(viewSettings);
-
-  // --- 底部小手机 Home 指示条（轻点返回首页） ---
-  const homeBarWrap = el('div', 'pa-phone-homebar-wrap');
-  homeBarWrap.appendChild(el('div', 'pa-phone-homebar'));
-  phoneFrame.appendChild(homeBarWrap);
-
-  // ==================== 1. 小手机首页（按当前聊天自动隔离，绝不读取角色卡到界面） ====================
+  // ==================== 1. 面板首页（按当前聊天自动隔离，绝不读取角色卡到界面） ====================
   const chatHeaderRow = el('div', 'pa-row-between');
   const chatScopePill = el('span', 'pa-chat-pill', '💬 当前聊天 · 自动隔离');
   const homeActionRow = el('div', 'pa-btn-row');
@@ -466,22 +429,24 @@ export function mountFloatingModal(controller) {
     el('button', 'pa-phone-icon-btn pa-tap', '🧹 清理非人名')
   );
   btnPurgeNonPerson.type = 'button';
-  btnPurgeNonPerson.style.fontSize = '11px';
-  btnPurgeNonPerson.style.minHeight = '28px';
   const btnScanDialogue = /** @type {HTMLButtonElement} */ (
     el('button', 'pa-phone-icon-btn pa-tap', '🔎 扫描出场人物')
   );
   btnScanDialogue.type = 'button';
-  btnScanDialogue.style.fontSize = '11px';
-  btnScanDialogue.style.minHeight = '28px';
-  homeActionRow.appendChild(btnPurgeNonPerson);
-  homeActionRow.appendChild(btnScanDialogue);
-  chatHeaderRow.appendChild(chatScopePill);
-  chatHeaderRow.appendChild(homeActionRow);
-  viewHome.appendChild(chatHeaderRow);
+  labelButton(btnPurgeNonPerson, 'brush', '清理非人名', true);
+  labelButton(btnScanDialogue, 'scan', '扫描对话');
+  homeActionRow.append(btnScanDialogue, btnNavAdd);
+  chatHeaderRow.append(chatScopePill, btnPurgeNonPerson);
+  const searchWrap = el('label', 'pa-search');
+  const search = el('input', 'pa-input');
+  search.type = 'search';
+  search.placeholder = '搜索人物';
+  search.setAttribute('aria-label', '搜索人物');
+  searchWrap.append(icon('search'), search);
+  viewHome.append(homeActionRow);
 
   const addFormCard = el('div', 'pa-card pa-hidden');
-  addFormCard.appendChild(el('div', 'pa-section-title', '手动添加人物档案（当前聊天）'));
+  addFormCard.appendChild(el('div', 'pa-section-title', '新人物档案'));
   const enrollInput = /** @type {HTMLInputElement} */ (el('input', 'pa-input'));
   enrollInput.type = 'text';
   enrollInput.placeholder = '输入对话中出现的人物名称…';
@@ -490,7 +455,7 @@ export function mountFloatingModal(controller) {
   chkEnrollLore.type = 'checkbox';
   chkEnrollLore.checked = true;
   enrollLoreWrap.appendChild(chkEnrollLore);
-  enrollLoreWrap.appendChild(el('span', '', '自动比对世界书建立五层维度'));
+  enrollLoreWrap.appendChild(el('span', '', '用世界书补全档案'));
   const enrollBtns = el('div', 'pa-btn-grid');
   const btnConfirmEnroll = /** @type {HTMLButtonElement} */ (el('button', 'pa-btn pa-btn-primary', '确认添加'));
   btnConfirmEnroll.type = 'button';
@@ -504,33 +469,38 @@ export function mountFloatingModal(controller) {
   viewHome.appendChild(addFormCard);
 
   const emptyPhoneBox = el('div', 'pa-empty-phone');
-  emptyPhoneBox.appendChild(el('div', 'pa-empty-avatar', '🧭'));
-  emptyPhoneBox.appendChild(el('div', 'pa-empty-title', '当前聊天暂无出场人物'));
-  emptyPhoneBox.appendChild(
-    el('div', 'pa-muted', '不会读取角色卡；对话中出现具名人物后会自动识别导入并比对世界书，或点击下方按钮扫描。'),
-  );
+  emptyPhoneBox.appendChild(el('div', 'pa-horizon'));
+  emptyPhoneBox.appendChild(el('h2', 'pa-empty-title', '记录第一个出场人物'));
+  emptyPhoneBox.appendChild(el('div', 'pa-muted', '扫描当前对话中的人物，或手动添加姓名。每段聊天都有独立的档案。'));
   const btnEmptyScan = /** @type {HTMLButtonElement} */ (
-    el('button', 'pa-btn pa-btn-primary', '🔎 扫描本段对话出场人物')
+    el('button', 'pa-btn pa-btn-primary')
   );
   btnEmptyScan.type = 'button';
-  const btnEmptyManualAdd = /** @type {HTMLButtonElement} */ (el('button', 'pa-btn', '＋ 手动添加人物'));
+  const btnEmptyManualAdd = /** @type {HTMLButtonElement} */ (el('button', 'pa-btn', '+ 手动添加人物'));
   btnEmptyManualAdd.type = 'button';
-  emptyPhoneBox.appendChild(btnEmptyScan);
-  emptyPhoneBox.appendChild(btnEmptyManualAdd);
-  viewHome.appendChild(emptyPhoneBox);
-
-  const rosterListBox = el('div', 'pa-stack pa-hidden');
-  viewHome.appendChild(rosterListBox);
+  labelButton(btnEmptyScan, 'scan', '扫描对话');
+  labelButton(btnEmptyManualAdd, 'add', '手动添加');
+  const emptyActions = el('div', 'pa-btn-row');
+  emptyActions.append(btnEmptyScan, btnEmptyManualAdd);
+  emptyPhoneBox.append(emptyActions);
+  welcome.appendChild(emptyPhoneBox);
+  const rosterListBox = el('div', 'pa-stack pa-list');
+  const rosterNote = el('div', 'pa-roster-note', '对话中出现的具名人物会在这里列出。');
+  const sideFoot = el('div', 'pa-sidebar-foot');
+  sideFoot.append(icon('book'), el('span', '', '仅显示当前聊天的档案'));
+  viewHome.append(chatHeaderRow, searchWrap, rosterListBox, rosterNote, sideFoot);
+  search.addEventListener('input', () => renderRoster());
+  const portrait = createPortrait();
 
   // ==================== 2. 人物五层性格维度详情页（点进人物才展示） ====================
   const tabsStrip = el('div', 'pa-tabs-strip');
   const TAB_DEFS = [
-    { id: 'live', label: '实时' },
-    { id: 'traits', label: '气质特质' },
-    { id: 'adapt', label: '适应机制' },
-    { id: 'narr5p', label: '叙事5P' },
-    { id: 'lots', label: 'LOTS' },
-    { id: 'projection', label: '心声行动' },
+    { id: 'live', label: '概览' },
+    { id: 'traits', label: '特质' },
+    { id: 'adapt', label: '适应' },
+    { id: 'narr5p', label: '叙事' },
+    { id: 'lots', label: '证据' },
+    { id: 'projection', label: '心声' },
   ];
   /** @type {Record<string, { btn: HTMLButtonElement, body: HTMLElement }>} */
   const detailTabs = {};
@@ -538,21 +508,31 @@ export function mountFloatingModal(controller) {
     const b = /** @type {HTMLButtonElement} */ (el('button', 'pa-tab-btn', t.label));
     b.type = 'button';
     const body = el('div', 'pa-stack pa-hidden');
+    b.dataset.tab = t.id;
+    b.setAttribute('aria-controls', 'pa-panel-' + t.id);
+    body.id = 'pa-panel-' + t.id;
+    body.classList.add('pa-panel');
     tabsStrip.appendChild(b);
     viewDetail.appendChild(body);
     detailTabs[t.id] = { btn: b, body };
   }
-  viewDetail.insertBefore(tabsStrip, detailTabs.live.body);
+  navBar.insertBefore(tabsStrip, navRightWrap);
+  detailTabs.live.body.appendChild(portrait.el);
+  let activeTab = 'live';
+  const offsets = new Map();
 
   const switchDetailTab = (id) => {
+    offsets.set(activeTab, scrollWrap.scrollTop);
+    activeTab = id;
     for (const t of TAB_DEFS) {
       detailTabs[t.id].btn.classList.toggle('pa-tab-btn-active', t.id === id);
+      detailTabs[t.id].btn.setAttribute('aria-pressed', String(t.id === id));
       detailTabs[t.id].body.classList.toggle('pa-hidden', t.id !== id);
     }
-    scrollWrap.scrollTop = 0;
+    scrollWrap.scrollTop = offsets.get(id) || 0;
+    if (draftProfile && currentView === 'detail') renderDetail();
   };
   for (const t of TAB_DEFS) bindMobileSafeTap(detailTabs[t.id].btn, () => switchDetailTab(t.id));
-  switchDetailTab('live');
 
   // --- 状态变量 ---
   let isOpen = false;
@@ -566,72 +546,114 @@ export function mountFloatingModal(controller) {
   let cachedChars = [];
   /** @type {ReturnType<typeof setTimeout> | null} */
   let saveTimer = null;
+  let rosterChat = '';
+  let refreshId = 0;
+  let pending = null;
+  let saving = 0;
+  let renderFrame = null;
+  let homeOffset = 0;
+
+  const renderRoster = () => {
+    const snap = controller.getRuntimeSnapshot();
+    const q = search.value.trim().toLowerCase();
+    const chars = cachedChars.filter(c => c.characterName.toLowerCase().includes(q));
+    const offset = rosterListBox.scrollTop;
+    const focusedKey = rosterListBox.contains(document.activeElement) && document.activeElement.dataset.key;
+    const tiles = chars.map(c => {
+      const tile = rosterEntry(c, snap.activeCharacterKey === c.characterKey && snap.lastInjectionMeta?.trigger === 'intercept',
+        selectedCharKey === c.characterKey && currentView === 'detail');
+      bindMobileSafeTap(tile, () => openDetailByKey(c.characterKey));
+      return tile;
+    });
+    rosterListBox.replaceChildren(...tiles);
+    rosterNote.classList.toggle('pa-hidden', !!tiles.length);
+    rosterNote.textContent = q ? '没找到匹配的人物' : '对话中出现的具名人物会在这里列出。';
+    searchWrap.classList.toggle('pa-hidden', !cachedChars.length);
+    if (focusedKey) tiles.find(tile => tile.dataset.key === focusedKey)?.focus({ preventScroll: true });
+    rosterListBox.scrollTop = offset;
+  };
 
   const openDetailByKey = (charKey) => {
     const target = cachedChars.find((c) => c.characterKey === charKey);
     if (!target) return;
+    flushChanges();
+    if (currentView === 'home') homeOffset = rosterListBox.scrollTop;
+    if (selectedCharKey !== target.characterKey) {
+      offsets.clear();
+      scrollWrap.scrollTop = 0;
+      for (const field of [inpCapsIf,inpCapsThen,inpSchemaBelief,inpSceneTitle,inpSceneKeywords,txtSceneBody,inpRelTarget,inpRelRole,relBalance,inpRelAtt,inpLotsConstruct,inpLotsScore,inpLotsText,inpAddrTerm,inpAddrWhen,inpAddrMin]) field.value = '';
+      loreStatusBanner.classList.add('pa-hidden');
+    }
     selectedCharKey = target.characterKey;
     draftProfile = normalizeCharacterProfile(target);
     setView('detail');
-    renderDetail();
+    switchDetailTab('live');
+    renderRoster();
   };
 
   const setView = (v) => {
     currentView = v;
-    viewHome.classList.toggle('pa-hidden', v !== 'home');
+    desk.dataset.view = v;
+    tabsStrip.classList.toggle('pa-hidden', v !== 'detail');
+    navBar.classList.toggle('pa-hidden', v === 'home');
+    welcome.classList.toggle('pa-hidden', v !== 'home');
     viewDetail.classList.toggle('pa-hidden', v !== 'detail');
     viewSettings.classList.toggle('pa-hidden', v !== 'settings');
 
     btnNavBack.classList.toggle('pa-hidden', v === 'home');
-    btnNavAdd.classList.toggle('pa-hidden', v !== 'home');
-    btnNavSettings.classList.toggle('pa-hidden', v !== 'home');
     btnNavDelete.classList.toggle('pa-hidden', v !== 'detail');
 
-    if (v === 'home') navTitleEl.textContent = '心象图谱';
-    else if (v === 'settings') navTitleEl.textContent = '设置与 API';
-    else if (v === 'detail') navTitleEl.textContent = draftProfile?.characterName || '人物维度';
-
+    navTitleEl.textContent = v === 'settings' ? '设置' : draftProfile?.characterName || '人物档案';
+    if (v === 'home') rosterListBox.scrollTop = homeOffset;
     scrollWrap.scrollTop = 0;
+  };
+
+  // Capture a field's value immediately. Never read from a form after the async queue drains.
+  const flushChanges = () => {
+    clearTimeout(saveTimer);
+    if (!pending) return;
+    const batch = pending;
+    pending = null;
+    saving++;
+    controller.updateCharacterFromUI(batch.key, d => {
+      for (const change of batch.actions) change(d);
+      return d;
+    }, { chatKey: batch.chat, refreshProjection: batch.refresh }).catch(err => {
+      showToast('保存失败：' + err.message, 'err');
+    }).finally(() => {
+      saving--;
+      if (!saving && !pending && isOpen) refreshPhone();
+    });
   };
 
   function mutateSelected(mutator, debounce = true, options = {}) {
     if (!selectedCharKey || !draftProfile) return;
+    const refresh = options.refreshProjection !== false;
+    const key = selectedCharKey;
+    const chat = draftProfile.chatKey;
+    if (chat !== controller.getRuntimeSnapshot().chatKey) return;
+    if (pending && (pending.key !== key || pending.chat !== chat)) flushChanges();
+    // These changes are replayed against the latest profile, preserving automatic updates.
+    if (!pending) pending = { key, chat, actions: [], refresh };
+    pending.refresh = refresh;
+    pending.actions.push(mutator);
     mutator(draftProfile);
-    draftProfile.lots.discrepancies = recomputeLotsDiscrepancies(draftProfile.lots.records);
-    const shouldRefreshProj = options.refreshProjection !== false;
-    if (shouldRefreshProj) {
-      const synth = synthesizeLiveProjection(draftProfile);
-      draftProfile.liveProjection = {
-        innerThought: synth.innerThought,
-        nextBehavior: synth.nextBehavior,
-        updatedAt: Date.now(),
-        source: 'local',
-        manualOverride: false,
-      };
+    if (refresh) {
+      const { innerThought, nextBehavior } = synthesizeLiveProjection(draftProfile);
+      draftProfile.liveProjection = { innerThought, nextBehavior, updatedAt: Date.now(), source: 'local', manualOverride: false };
     }
-    renderDetail();
-
-    const targetKey = selectedCharKey;
-    const commit = () => {
-      controller.updateCharacterFromUI(
-        targetKey,
-        (d) => {
-          mutator(d);
-          return d;
-        },
-        { refreshProjection: shouldRefreshProj },
-      );
-    };
-    if (!debounce) {
-      commit();
-      return;
-    }
-    if (saveTimer !== null) clearTimeout(saveTimer);
-    saveTimer = setTimeout(() => {
-      saveTimer = null;
-      commit();
-    }, 150);
+    if (!renderFrame) renderFrame = requestAnimationFrame(() => {
+      renderFrame = null;
+      if (isOpen && currentView === 'detail') renderDetail();
+    });
+    clearTimeout(saveTimer);
+    if (debounce) saveTimer = setTimeout(flushChanges, 150);
+    else flushChanges();
   }
+  window.addEventListener('pagehide', flushChanges);
+  phoneFrame.addEventListener('click', e => {
+    if (e.target.closest('button:not(.pa-step-btn)')) flushChanges();
+  }, true);
 
   const handleToggleLock = async (path) => {
     if (!selectedCharKey) return;
@@ -642,21 +664,22 @@ export function mountFloatingModal(controller) {
   // --- 详情页 Tab 1：实时状态与每轮注入预览 ---
   const previewCard = el('div', 'pa-preview-box');
   const previewHead = el('div', 'pa-row-between');
-  previewHead.appendChild(el('span', 'pa-section-title', '每轮随消息发送的心理指令预览'));
+  previewHead.appendChild(el('span', 'pa-section-title', '导演指令预览'));
   const btnToggleRaw = /** @type {HTMLButtonElement} */ (el('button', 'pa-phone-icon-btn', '原文'));
   btnToggleRaw.type = 'button';
-  btnToggleRaw.style.minHeight = '24px';
-  btnToggleRaw.style.fontSize = '11px';
   previewHead.appendChild(btnToggleRaw);
   previewCard.appendChild(previewHead);
-  const injectStatusBanner = el('div', 'pa-status-banner', '⏳ 等待发送消息时自动随输入注入主模型（depth=1）');
+  const injectStatusBanner = el('div', 'pa-status-banner', '等待发送消息时自动随输入注入主模型（depth=1）');
   previewCard.appendChild(injectStatusBanner);
   const previewLinesBox = el('div', 'pa-stack');
   previewLinesBox.style.gap = '4px';
   const rawPromptPre = el('pre', 'pa-code-preview pa-hidden', '');
   previewCard.appendChild(previewLinesBox);
   previewCard.appendChild(rawPromptPre);
-  bindMobileSafeTap(btnToggleRaw, () => rawPromptPre.classList.toggle('pa-hidden'));
+  bindMobileSafeTap(btnToggleRaw, () => {
+    const hidden = rawPromptPre.classList.toggle('pa-hidden');
+    btnToggleRaw.textContent = hidden ? '原文' : '收起';
+  });
   detailTabs.live.body.appendChild(previewCard);
 
   const lockCard = el('div', 'pa-card');
@@ -664,11 +687,11 @@ export function mountFloatingModal(controller) {
   const chkCharLock = /** @type {HTMLInputElement} */ (el('input'));
   chkCharLock.type = 'checkbox';
   swCharLockWrap.appendChild(chkCharLock);
-  swCharLockWrap.appendChild(el('span', '', '🔒 纯手动锁定（冻结 AI 自动增减此人物数值）'));
+  swCharLockWrap.appendChild(el('span', '', '暂停此人物的自动演化'));
   const lockBtns = el('div', 'pa-btn-grid');
-  const btnInjectNow = /** @type {HTMLButtonElement} */ (el('button', 'pa-btn pa-btn-primary', '⚡ 立即生效到下一句'));
+  const btnInjectNow = el('button', 'pa-btn pa-btn-primary', '写入当前指令');
   btnInjectNow.type = 'button';
-  const btnUnlockAll = /** @type {HTMLButtonElement} */ (el('button', 'pa-btn', '🔓 解除全部锁'));
+  const btnUnlockAll = el('button', 'pa-btn', '解除全部锁');
   btnUnlockAll.type = 'button';
   lockBtns.appendChild(btnInjectNow);
   lockBtns.appendChild(btnUnlockAll);
@@ -683,7 +706,7 @@ export function mountFloatingModal(controller) {
   for (const k of LIVE_STATE_KEYS) {
     const sp = LIVE_STATE_SPECS[k];
     const s = createPrecisionSlider({
-      label: `${sp.icon} ${sp.label}`,
+      label: sp.label.split(' ')[0],
       min: sp.min,
       max: sp.max,
       color: sp.color,
@@ -697,7 +720,7 @@ export function mountFloatingModal(controller) {
   detailTabs.live.body.appendChild(liveAffectCard);
 
   const sdtCard = el('div', 'pa-card');
-  sdtCard.appendChild(el('div', 'pa-section-title', 'SDT 三大基本心理需求（满足 / 受挫）'));
+  sdtCard.appendChild(el('div', 'pa-section-title', '基本心理需求 · SDT'));
   /** @type {Record<string, ReturnType<typeof createPrecisionSlider>>} */
   const sdtSliders = {};
   for (const k of SDT_KEYS) {
@@ -717,7 +740,7 @@ export function mountFloatingModal(controller) {
   detailTabs.live.body.appendChild(sdtCard);
 
   const sceneEnvCard = el('div', 'pa-card');
-  sceneEnvCard.appendChild(el('div', 'pa-section-title', '当前场景环境阻力与支持'));
+  sceneEnvCard.appendChild(el('div', 'pa-section-title', '场景环境'));
   const sliderFriction = createPrecisionSlider({
     label: '场景阻力',
     min: 0,
@@ -742,7 +765,7 @@ export function mountFloatingModal(controller) {
 
   // --- 详情页 Tab 2：第 1 层气质 + 第 2 层 HEXACO ---
   const l1Card = el('div', 'pa-card');
-  l1Card.appendChild(el('div', 'pa-section-title', '第 1 层 · 生物与气质基底（rRST + Rothbart）'));
+  l1Card.appendChild(el('div', 'pa-section-title', '气质基底 · rRST 与 Rothbart'));
   /** @type {Record<string, ReturnType<typeof createPrecisionSlider>>} */
   const tempSliders = {};
   for (const k of TEMPERAMENT_KEYS) {
@@ -763,14 +786,15 @@ export function mountFloatingModal(controller) {
   const txtStimulusNotes = /** @type {HTMLTextAreaElement} */ (el('textarea', 'pa-textarea'));
   txtStimulusNotes.placeholder = '刺激意义与躯体特质注释…';
   txtStimulusNotes.addEventListener('change', () => {
-    mutateSelected((d) => { d.layer1_temperament.stimulusNotes = txtStimulusNotes.value.trim(); }, false);
+    const value = txtStimulusNotes.value.trim();
+    mutateSelected((d) => { d.layer1_temperament.stimulusNotes = value; }, false);
   });
   l1Card.appendChild(txtStimulusNotes);
   detailTabs.traits.body.appendChild(l1Card);
 
   const l2Card = el('div', 'pa-card');
   l2Card.appendChild(el('div', 'pa-section-title', '第 2 层 · HEXACO 六因素稳定特质'));
-  /** @type {Record<string, ReturnType<typeof createPrecisionSlider>>} */
+  l2Card.appendChild(el('div', 'pa-section-title', '稳定特质 · HEXACO'));
   const hexSliders = {};
   /** @type {Record<string, HTMLInputElement>} */
   const facetInputs = {};
@@ -816,7 +840,8 @@ export function mountFloatingModal(controller) {
   const txtTraitNotes = /** @type {HTMLTextAreaElement} */ (el('textarea', 'pa-textarea'));
   txtTraitNotes.placeholder = '特质表达底色（会随每轮消息影响语气与动作）…';
   txtTraitNotes.addEventListener('change', () => {
-    mutateSelected((d) => { d.layer2_traits.traitExpressionNotes = txtTraitNotes.value.trim(); }, false);
+    const value = txtTraitNotes.value.trim();
+    mutateSelected((d) => { d.layer2_traits.traitExpressionNotes = value; }, false);
   });
   l2Card.appendChild(btnToggleFacets);
   l2Card.appendChild(facetsWrap);
@@ -825,7 +850,7 @@ export function mountFloatingModal(controller) {
 
   // --- 详情页 Tab 3：第 3 层适应机制 ---
   const relCard = el('div', 'pa-card');
-  relCard.appendChild(el('div', 'pa-section-title', '成人依恋、IPC 人际环与 Schwartz 价值观'));
+  relCard.appendChild(el('div', 'pa-section-title', '依恋、人际关系与价值观'));
   const slAttAnx = createPrecisionSlider({
     label: '依恋焦虑',
     min: 0,
@@ -867,6 +892,7 @@ export function mountFloatingModal(controller) {
     min: -100,
     max: 100,
     color: '#c084fc',
+    lockPath: 'schwartz.opennessVsConservation', onToggleLock: handleToggleLock,
     onValue: (v, deb) => mutateSelected((d) => { d.layer3_adaptations.schwartz.opennessVsConservation = v; }, deb),
   });
   const slSchTrans = createPrecisionSlider({
@@ -875,16 +901,19 @@ export function mountFloatingModal(controller) {
     max: 100,
     color: '#38bdf8',
     onValue: (v, deb) => mutateSelected((d) => { d.layer3_adaptations.schwartz.transcendenceVsEnhancement = v; }, deb),
+    lockPath: 'schwartz.transcendenceVsEnhancement', onToggleLock: handleToggleLock,
   });
   const inpPriorityVals = /** @type {HTMLInputElement} */ (el('input', 'pa-input'));
   inpPriorityVals.placeholder = '优先价值观（逗号分隔）';
   inpPriorityVals.addEventListener('change', () => {
-    mutateSelected((d) => { d.layer3_adaptations.schwartz.priorityValues = splitList(inpPriorityVals.value); }, false);
+    const value = splitList(inpPriorityVals.value);
+    mutateSelected((d) => { d.layer3_adaptations.schwartz.priorityValues = value; }, false);
   });
   const inpMotiveGap = /** @type {HTMLInputElement} */ (el('input', 'pa-input'));
   inpMotiveGap.placeholder = '外显 vs 内隐动机反差…';
   inpMotiveGap.addEventListener('change', () => {
-    mutateSelected((d) => { d.layer3_adaptations.implicitMotives.explicitVsImplicitGap = inpMotiveGap.value.trim(); }, false);
+    const value = inpMotiveGap.value.trim();
+    mutateSelected((d) => { d.layer3_adaptations.implicitMotives.explicitVsImplicitGap = value; }, false);
   });
   relCard.appendChild(slAttAnx.el);
   relCard.appendChild(slAttAvd.el);
@@ -893,7 +922,19 @@ export function mountFloatingModal(controller) {
   relCard.appendChild(slSchOpen.el);
   relCard.appendChild(slSchTrans.el);
   relCard.appendChild(inpPriorityVals);
-  relCard.appendChild(inpMotiveGap);
+  const motiveCard = el('div','pa-card');
+  motiveCard.append(el('div','pa-section-title','内隐动机 · McClelland'));
+  const motiveSliders = {};
+  for (const [k,label] of [['nAch','成就动机'],['nPow','权力动机'],['nAff','亲和动机']]) {
+    const slider = createPrecisionSlider({ label, min: 0, max: 100, color: '#8bd7c8',
+      lockPath: 'implicitMotives.' + k, onToggleLock: handleToggleLock,
+      onValue: (v, deb) => mutateSelected(d => { d.layer3_adaptations.implicitMotives[k] = v; }, deb),
+    });
+    motiveCard.append(slider.el);
+    motiveSliders[k] = slider;
+  }
+  motiveCard.append(inpMotiveGap);
+  detailTabs.adapt.body.appendChild(motiveCard);
   detailTabs.adapt.body.appendChild(relCard);
 
   const copingCard = el('div', 'pa-card');
@@ -906,7 +947,8 @@ export function mountFloatingModal(controller) {
     selGross.appendChild(o);
   }
   selGross.addEventListener('change', () => {
-    mutateSelected((d) => { d.layer3_adaptations.grossRegulation.preferredStage = selGross.value; }, false);
+    const value = selGross.value;
+    mutateSelected((d) => { d.layer3_adaptations.grossRegulation.preferredStage = value; }, false);
   });
   const selVaillant = /** @type {HTMLSelectElement} */ (el('select', 'pa-select'));
   for (const vk of VAILLANT_LEVEL_KEYS) {
@@ -916,17 +958,33 @@ export function mountFloatingModal(controller) {
     selVaillant.appendChild(o);
   }
   selVaillant.addEventListener('change', () => {
-    mutateSelected((d) => { d.layer3_adaptations.vaillantDefenses.primaryLevel = selVaillant.value; }, false);
+    const value = selVaillant.value;
+    mutateSelected((d) => { d.layer3_adaptations.vaillantDefenses.primaryLevel = value; }, false);
   });
   const inpVaillantMechs = /** @type {HTMLInputElement} */ (el('input', 'pa-input'));
   inpVaillantMechs.placeholder = '常用防御机制（逗号分隔）';
   inpVaillantMechs.addEventListener('change', () => {
-    mutateSelected((d) => { d.layer3_adaptations.vaillantDefenses.mechanisms = splitList(inpVaillantMechs.value); }, false);
+    const value = splitList(inpVaillantMechs.value);
+    mutateSelected((d) => { d.layer3_adaptations.vaillantDefenses.mechanisms = value; }, false);
   });
   copingCard.appendChild(selGross);
   copingCard.appendChild(selVaillant);
   copingCard.appendChild(inpVaillantMechs);
   detailTabs.adapt.body.appendChild(copingCard);
+
+  function cuePicker(label) {
+    const picker = el('select','pa-select');
+    picker.setAttribute('aria-label', label);
+    const names = ['奖励','直接威胁','目标冲突','拒绝','侵犯边界','支持自主','限制自主','肯定能力','否定能力','支持归属','排斥','道德诱惑','公开批评','真诚修复'];
+    EVENT_CUE_TYPES.forEach((value,i) => {
+      const option = el('option','',names[i] || value);
+      option.value = value;
+      picker.append(option);
+    });
+    picker.value = 'rejection';
+    return picker;
+  }
+  const schemaCue = cuePicker('触发图式的事件');
 
   const capsCard = el('div', 'pa-card');
   capsCard.appendChild(el('div', 'pa-section-title', 'CAPS 条件签名（If…Then…）'));
@@ -935,12 +993,13 @@ export function mountFloatingModal(controller) {
   inpCapsIf.placeholder = 'If（情境触发）…';
   const inpCapsThen = /** @type {HTMLInputElement} */ (el('input', 'pa-input'));
   inpCapsThen.placeholder = 'Then（条件反应）…';
-  const btnAddCaps = /** @type {HTMLButtonElement} */ (el('button', 'pa-btn pa-btn-primary', '＋ 添加 CAPS 规则'));
+  const btnAddCaps = /** @type {HTMLButtonElement} */ (el('button', 'pa-btn pa-btn-primary', '+ 添加 CAPS 规则'));
   btnAddCaps.type = 'button';
   bindMobileSafeTap(btnAddCaps, () => {
     const ifText = inpCapsIf.value.trim();
     const thenText = inpCapsThen.value.trim();
-    if (!ifText || !thenText) return;
+    if (!ifText || !thenText) return showToast('请填写情境和对应反应', 'err');
+    if (draftProfile.layer3_adaptations.capsRules.length >= 12) return showToast('已有 12 条规则，请先移除一项', 'err');
     const newId = createId('caps');
     inpCapsIf.value = '';
     inpCapsThen.value = '';
@@ -950,7 +1009,7 @@ export function mountFloatingModal(controller) {
         ifCueText: ifText,
         cueTags: [],
         thenBehaviorText: thenText,
-        weight: 70,
+        weight: 85,
         threshold: 60,
         cooldownTurns: 2,
         lastTriggeredTurn: -10,
@@ -976,12 +1035,14 @@ export function mountFloatingModal(controller) {
   }
   const inpSchemaBelief = /** @type {HTMLInputElement} */ (el('input', 'pa-input'));
   inpSchemaBelief.placeholder = '核心信念原句…';
-  const btnAddSchema = /** @type {HTMLButtonElement} */ (el('button', 'pa-btn pa-btn-primary', '＋ 添加图式'));
+  const btnAddSchema = /** @type {HTMLButtonElement} */ (el('button', 'pa-btn pa-btn-primary', '+ 添加图式'));
   btnAddSchema.type = 'button';
   bindMobileSafeTap(btnAddSchema, () => {
     const schemaType = selSchemaType.value;
     const beliefText = inpSchemaBelief.value.trim();
-    if (!beliefText) return;
+    if (!beliefText) return showToast('请填写核心信念', 'err');
+    const cue = schemaCue.value;
+    if (draftProfile.layer3_adaptations.schemas.length >= 10) return showToast('已有 10 条图式，请先移除一项', 'err');
     const newId = createId('sch');
     inpSchemaBelief.value = '';
     mutateSelected((d) => {
@@ -989,20 +1050,21 @@ export function mountFloatingModal(controller) {
         id: newId,
         schemaType,
         coreBeliefText: beliefText,
-        cueTags: [],
+        cueTags: [cue],
         activation: 25,
       });
     }, false);
   });
   schemaCard.appendChild(schemaListBox);
   schemaCard.appendChild(selSchemaType);
+  schemaCard.append(el('label','pa-label','触发事件'),schemaCue);
   schemaCard.appendChild(inpSchemaBelief);
   schemaCard.appendChild(btnAddSchema);
   detailTabs.adapt.body.appendChild(schemaCard);
 
   // --- 详情页 Tab 4：第 4 层叙事 + 第 5 层生态与 5P + 不可更改性格底色 ---
   const loreRebtn = /** @type {HTMLButtonElement} */ (
-    el('button', 'pa-btn pa-btn-primary pa-btn-full', '📚 比对世界书完善五层画像')
+    el('button', 'pa-btn pa-btn-primary pa-btn-full', '从世界书补全档案')
   );
   loreRebtn.type = 'button';
   const loreStatusBanner = el('div', 'pa-status-banner pa-hidden', '');
@@ -1011,17 +1073,18 @@ export function mountFloatingModal(controller) {
     if (!targetKeyAtStart) return;
     loreRebtn.disabled = true;
     const origText = loreRebtn.textContent;
-    loreRebtn.textContent = '⏳ 正在双通道调用 AI 比对世界书并填表…';
+    loreRebtn.textContent = '正在比对世界书…';
     loreStatusBanner.className = 'pa-status-banner';
-    loreStatusBanner.textContent = '⏳ 正在读取世界书词条并并行解析性格底色、叙事5P、微系统社会网络与心理参数…';
+    loreStatusBanner.textContent = '正在整理性格、叙事与人物关系…';
     try {
       const res = await controller.bootstrapCharacter(targetKeyAtStart, true);
+      if (selectedCharKey !== targetKeyAtStart || (res.profile && rosterChat !== res.profile.chatKey)) return;
       if (res?.profile && selectedCharKey === targetKeyAtStart) {
         draftProfile = normalizeCharacterProfile(res.profile);
         renderDetail();
       }
-      const isAiOk = res?.source === 'ai';
-      loreStatusBanner.className = `pa-status-banner ${isAiOk ? 'pa-status-ok' : 'pa-status-err'}`;
+      const isAiOk = res?.ok === true;
+      loreStatusBanner.className = 'pa-status-banner ' + (isAiOk ? 'pa-status-ok' : 'pa-status-err');
       loreStatusBanner.textContent = res?.message || '世界书比对完成';
       showToast(res?.message || '世界书比对完成', isAiOk ? 'ok' : 'err');
       await refreshPhone();
@@ -1040,18 +1103,19 @@ export function mountFloatingModal(controller) {
 
   const coreCard = el('div', 'pa-card');
   const coreHead = el('div', 'pa-row-between');
-  coreHead.appendChild(el('span', 'pa-section-title', '💎 不可更改的性格底色'));
+  coreHead.appendChild(el('span', 'pa-section-title', '性格底色'));
   const coreLockBadge = el('span', 'pa-badge', '待确认');
   coreHead.appendChild(coreLockBadge);
   const txtImmutableCore = /** @type {HTMLTextAreaElement} */ (el('textarea', 'pa-textarea'));
   txtImmutableCore.rows = 6;
   txtImmutableCore.placeholder = '全面刻画人物性格底色：表里性格与反差、核心价值观与底线、人际/亲密互动模式、说话风格与习惯动作、压力/冲突时的应激反应（宁全勿漏）…';
   txtImmutableCore.addEventListener('change', () => {
+    const summary = txtImmutableCore.value.trim().slice(0, 1200);
     mutateSelected(
       (d) => {
         d.immutableCore = {
           ...(d.immutableCore || { locked: false, lockedAt: null }),
-          summary: txtImmutableCore.value.trim().slice(0, 1200),
+          summary,
         };
       },
       false,
@@ -1086,11 +1150,11 @@ export function mountFloatingModal(controller) {
   coreCard.appendChild(coreHead);
   coreCard.appendChild(txtImmutableCore);
   coreCard.appendChild(btnConfirmCore);
-  coreCard.appendChild(el('div', 'pa-muted', '提示：你可随时手动修改；点击“确定”后，AI 自动演化与世界书重读都将永久跳过此栏目。'));
+  coreCard.appendChild(el('div', 'pa-muted', '锁定后仅允许手动修改这段文字。'));
   detailTabs.narr5p.body.appendChild(coreCard);
 
   const narrCard = el('div', 'pa-card');
-  narrCard.appendChild(el('div', 'pa-section-title', '第 4 层 · McAdams 叙事身份'));
+  narrCard.appendChild(el('div', 'pa-section-title', '叙事身份 · McAdams'));
   const selTone = /** @type {HTMLSelectElement} */ (el('select', 'pa-select'));
   for (const [k, v] of Object.entries(NARRATIVE_TONES)) {
     const o = document.createElement('option');
@@ -1098,7 +1162,10 @@ export function mountFloatingModal(controller) {
     o.textContent = v;
     selTone.appendChild(o);
   }
-  selTone.addEventListener('change', () => mutateSelected((d) => { d.layer4_narrative.sequenceTone = selTone.value; }, false));
+  selTone.addEventListener('change', () => {
+    const value = selTone.value;
+    mutateSelected((d) => { d.layer4_narrative.sequenceTone = value; }, false);
+  });
   const selTheme = /** @type {HTMLSelectElement} */ (el('select', 'pa-select'));
   for (const [k, v] of Object.entries(NARRATIVE_THEMES)) {
     const o = document.createElement('option');
@@ -1106,11 +1173,15 @@ export function mountFloatingModal(controller) {
     o.textContent = v;
     selTheme.appendChild(o);
   }
-  selTheme.addEventListener('change', () => mutateSelected((d) => { d.layer4_narrative.themeFocus = selTheme.value; }, false));
+  selTheme.addEventListener('change', () => {
+    const value = selTheme.value;
+    mutateSelected((d) => { d.layer4_narrative.themeFocus = value; }, false);
+  });
   const txtAutoReason = /** @type {HTMLTextAreaElement} */ (el('textarea', 'pa-textarea'));
   txtAutoReason.placeholder = '自传体推理（过往如何塑造了现在的我）…';
   txtAutoReason.addEventListener('change', () => {
-    mutateSelected((d) => { d.layer4_narrative.autobiographicalReasoning = txtAutoReason.value.trim(); }, false);
+    const value = txtAutoReason.value.trim();
+    mutateSelected((d) => { d.layer4_narrative.autobiographicalReasoning = value; }, false);
   });
 
   const scenesListBox = el('div', 'pa-stack');
@@ -1123,22 +1194,32 @@ export function mountFloatingModal(controller) {
   }
   const inpSceneTitle = /** @type {HTMLInputElement} */ (el('input', 'pa-input'));
   inpSceneTitle.placeholder = '核场景标题…';
+  inpSceneTitle.maxLength = 80;
+  const inpSceneKeywords = el('input','pa-input');
+  inpSceneKeywords.placeholder = '召回词，用逗号分隔（默认使用标题）';
   const txtSceneBody = /** @type {HTMLTextAreaElement} */ (el('textarea', 'pa-textarea'));
   txtSceneBody.placeholder = '核场景正文…';
-  const btnAddScene = /** @type {HTMLButtonElement} */ (el('button', 'pa-btn pa-btn-primary', '＋ 添加核场景'));
+  txtSceneBody.maxLength = 320;
+  const btnAddScene = /** @type {HTMLButtonElement} */ (el('button', 'pa-btn pa-btn-primary', '+ 添加核场景'));
   btnAddScene.type = 'button';
   bindMobileSafeTap(btnAddScene, () => {
-    if (!inpSceneTitle.value.trim() && !txtSceneBody.value.trim()) return;
+    const title = inpSceneTitle.value.trim();
+    const narrativeText = txtSceneBody.value.trim();
+    if (!title && !narrativeText) return showToast('请填写场景标题或正文', 'err');
+    const id = createId('scn');
+    const type = selSceneType.value;
+    const triggers = splitList(inpSceneKeywords.value);
+    const triggerKeywords = triggers.length ? triggers : [title || narrativeText.slice(0, 12)];
+    if (triggerKeywords.length > 8) return showToast('每个场景最多使用 8 个召回词', 'err');
+    if (draftProfile.layer4_narrative.nuclearScenes.length >= 10) return showToast('已有 10 个场景，请先移除一项', 'err');
     mutateSelected((d) => {
       d.layer4_narrative.nuclearScenes.push({
-        id: createId('scn'),
-        type: selSceneType.value,
-        title: inpSceneTitle.value.trim() || '核场景',
-        narrativeText: txtSceneBody.value.trim(),
-        triggerKeywords: [],
+        id, type, title: title || '核场景', narrativeText,
+        triggerKeywords,
       });
     }, false);
     inpSceneTitle.value = '';
+    inpSceneKeywords.value = '';
     txtSceneBody.value = '';
   });
   narrCard.appendChild(selTone);
@@ -1146,7 +1227,7 @@ export function mountFloatingModal(controller) {
   narrCard.appendChild(txtAutoReason);
   narrCard.appendChild(scenesListBox);
   narrCard.appendChild(selSceneType);
-  narrCard.appendChild(inpSceneTitle);
+  narrCard.append(inpSceneTitle,inpSceneKeywords);
   narrCard.appendChild(txtSceneBody);
   narrCard.appendChild(btnAddScene);
   detailTabs.narr5p.body.appendChild(narrCard);
@@ -1158,10 +1239,11 @@ export function mountFloatingModal(controller) {
     inp.placeholder = ph;
     inp.addEventListener('change', () => onChg(inp.value));
     f.appendChild(inp);
+    f.firstChild.htmlFor = inp.id = createId('pa-field');
     return { f, inp };
   };
   const eco5pCard = el('div', 'pa-card');
-  eco5pCard.appendChild(el('div', 'pa-section-title', '第 5 层 · 生态与临床 5P 因果链'));
+  eco5pCard.appendChild(el('div', 'pa-section-title', '生态环境与 5P'));
   const fMicro = mkTxt('微系统（家庭/伴侣/同伴）', '直接互动环境', (v) =>
     mutateSelected((d) => { d.layer5_ecology5p.ecology.microsystem = v.trim(); }, false),
   );
@@ -1183,18 +1265,31 @@ export function mountFloatingModal(controller) {
   const fProtect = mkTxt('5P · 保护因素（逗号分隔）', '韧性与支持优势', (v) =>
     mutateSelected((d) => { d.layer5_ecology5p.fiveP.protective = splitList(v); }, false),
   );
-  for (const x of [fMicro, fMacro, fPresenting, fPredisp, fPrecip, fPerpet, fProtect]) eco5pCard.appendChild(x.f);
+  const ecologyFields = {};
+  eco5pCard.append(fMicro.f);
+  for (const [key, label, ph] of [
+    ['mesosystem', '中系统', '家庭、学校与同伴间的联系'],
+    ['exosystem', '外系统', '间接影响人物的制度与环境'],
+    ['chronosystem', '时间系统', '人生变化与时代背景'],
+  ]) {
+    const field = mkTxt(label, ph, value => mutateSelected(d => {
+      d.layer5_ecology5p.ecology[key] = value.trim();
+    },false));
+    ecologyFields[key] = field.inp;
+    eco5pCard.append(field.f);
+  }
+  for (const x of [fMacro, fPresenting, fPredisp, fPrecip, fPerpet, fProtect]) eco5pCard.appendChild(x.f);
   detailTabs.narr5p.body.appendChild(eco5pCard);
 
   // --- 第 5 层扩展：微系统社会关系网络（SVG 放射图谱 + 关系列表 + 手动添加）---
   const socialNetCard = el('div', 'pa-card');
   const socialNetHead = el('div', 'pa-row-between');
-  socialNetHead.appendChild(el('span', 'pa-section-title', '🕸️ 微系统社会关系网络'));
+  socialNetHead.appendChild(el('span', 'pa-section-title', '人物关系图'));
   const socialNetCountBadge = el('span', 'pa-badge', '0 节点');
   socialNetHead.appendChild(socialNetCountBadge);
   socialNetCard.appendChild(socialNetHead);
   socialNetCard.appendChild(
-    el('div', 'pa-muted', '自动从世界书与对话中梳理人物社会网络（绿线=亲密支持、红虚线=高压冲突、紫线=一般关系；点击已入库人物节点可直接跳转）。'),
+    el('div', 'pa-muted', '绿线表示亲近，粉线表示恋爱，红色虚线表示冲突。点击已建档的人物可切换档案。'),
   );
   const socialGraphBox = el('div', 'pa-social-graph');
   socialNetCard.appendChild(socialGraphBox);
@@ -1204,6 +1299,7 @@ export function mountFloatingModal(controller) {
   const socialAddWrap = el('div', 'pa-item-card');
   socialAddWrap.appendChild(el('div', 'pa-label', '手动添加关系节点'));
   const inpRelTarget = /** @type {HTMLInputElement} */ (el('input', 'pa-input'));
+  inpRelTarget.maxLength = 32;
   inpRelTarget.placeholder = '关联人物姓名（如：林夫人 / 陆梦）';
   const selRelType = /** @type {HTMLSelectElement} */ (el('select', 'pa-select'));
   for (const k of SOCIAL_RELATION_TYPE_KEYS) {
@@ -1215,6 +1311,7 @@ export function mountFloatingModal(controller) {
   const inpRelRole = /** @type {HTMLInputElement} */ (el('input', 'pa-input'));
   inpRelRole.placeholder = '具体关系标签（如：母亲 / 师父 / 闺蜜 / 情敌）';
   const relNumRow = el('div', 'pa-row');
+  relNumRow.classList.add('pa-relation-values');
   const inpRelClose = /** @type {HTMLInputElement} */ (el('input', 'pa-input'));
   inpRelClose.type = 'number';
   inpRelClose.min = '0';
@@ -1231,6 +1328,11 @@ export function mountFloatingModal(controller) {
   relNumRow.appendChild(inpRelTension);
   const inpRelAtt = /** @type {HTMLInputElement} */ (el('input', 'pa-input'));
   inpRelAtt.placeholder = '对 TA 的态度与相处特点（如：敬重中带着压抑）';
+  const relBalance = el('input','pa-input');
+  relBalance.type = 'number';
+  relBalance.min = '-100';
+  relBalance.max = '100';
+  relBalance.placeholder = '主导权 −100（对方）至 100（自己）';
   const btnAddSocial = /** @type {HTMLButtonElement} */ (el('button', 'pa-btn pa-btn-primary pa-btn-full', '+ 添加关系节点'));
   btnAddSocial.type = 'button';
   bindMobileSafeTap(btnAddSocial, () => {
@@ -1239,22 +1341,29 @@ export function mountFloatingModal(controller) {
       showToast('请输入关联人物姓名', 'err');
       return;
     }
+    const network = draftProfile.layer5_ecology5p.socialNetwork;
+    if (tName.toLowerCase() === draftProfile.characterName.toLowerCase()) return showToast('请选择另一位人物', 'err');
+    if (network.length >= 24 && !network.some(r => r.targetName.toLowerCase() === tName.toLowerCase())) {
+      return showToast('已有 24 条关系，请先移除一项', 'err');
+    }
     const rType = selRelType.value || 'other';
     const rRole = inpRelRole.value.trim() || SOCIAL_RELATION_TYPES[rType] || '关联人物';
     const closeness = clamp(Number(inpRelClose.value), 0, 100, 60);
     const tension = clamp(Number(inpRelTension.value), 0, 100, 20);
     const attitude = inpRelAtt.value.trim();
+    const powerBalance = clamp(Number(relBalance.value), -100, 100, 0);
+    const relId = createId('rel');
     mutateSelected((d) => {
       const prev = Array.isArray(d.layer5_ecology5p.socialNetwork) ? d.layer5_ecology5p.socialNetwork : [];
       const filtered = prev.filter((x) => x.targetName.toLowerCase() !== tName.toLowerCase());
       filtered.push({
-        id: createId('rel'),
+        id: relId,
         targetName: tName,
         relationType: rType,
         roleLabel: rRole,
         closeness,
         tension,
-        powerBalance: 0,
+        powerBalance,
         attitude,
         source: 'manual',
         updatedAt: Date.now(),
@@ -1264,9 +1373,10 @@ export function mountFloatingModal(controller) {
     inpRelTarget.value = '';
     inpRelRole.value = '';
     inpRelAtt.value = '';
+    relBalance.value = '';
     showToast(`已添加关系节点：${tName}`, 'ok');
   });
-  for (const x of [inpRelTarget, selRelType, inpRelRole, relNumRow, inpRelAtt, btnAddSocial]) {
+  for (const x of [inpRelTarget, selRelType, inpRelRole, relNumRow, relBalance, inpRelAtt, btnAddSocial]) {
     socialAddWrap.appendChild(x);
   }
   socialNetCard.appendChild(socialAddWrap);
@@ -1297,19 +1407,22 @@ export function mountFloatingModal(controller) {
   inpLotsScore.placeholder = '可选量化分 0~100';
   const inpLotsText = /** @type {HTMLInputElement} */ (el('input', 'pa-input'));
   inpLotsText.placeholder = '具体原话或可见行为…';
-  const btnAddLots = /** @type {HTMLButtonElement} */ (el('button', 'pa-btn pa-btn-primary', '＋ 记录证据并重算 S−O'));
+  const btnAddLots = /** @type {HTMLButtonElement} */ (el('button', 'pa-btn pa-btn-primary', '+ 记录证据并重算 S−O'));
   btnAddLots.type = 'button';
   bindMobileSafeTap(btnAddLots, () => {
-    if (!inpLotsConstruct.value.trim() && !inpLotsText.value.trim()) return;
+    const construct = inpLotsConstruct.value.trim();
+    const evidence = inpLotsText.value.trim();
+    if (!construct && !evidence) return showToast('请填写构念或证据原文', 'err');
     const rawScore = inpLotsScore.value.trim();
+    const id = createId('lots');
+    const source = selLotsSource.value;
     mutateSelected((d) => {
       d.lots.records.push({
-        id: createId('lots'),
-        source: selLotsSource.value,
-        reporter: selLotsSource.value === 'S' ? d.characterName : '观察者',
-        construct: inpLotsConstruct.value.trim() || '情绪表现',
+        id, source,
+        reporter: source === 'S' ? d.characterName : '观察者',
+        construct: construct || '情绪表现',
         score: rawScore === '' ? null : round1(clamp(Number(rawScore), 0, 100, 50)),
-        text: inpLotsText.value.trim(),
+        text: evidence,
         timestamp: Date.now(),
         eventId: '',
       });
@@ -1330,10 +1443,8 @@ export function mountFloatingModal(controller) {
   const histCard = el('div', 'pa-card');
   const histHead = el('div', 'pa-row-between');
   histHead.appendChild(el('span', 'pa-section-title', '每轮演化日志'));
-  const btnEvalNow = /** @type {HTMLButtonElement} */ (el('button', 'pa-btn', '⚡ 立即评估一次'));
+  const btnEvalNow = /** @type {HTMLButtonElement} */ (el('button', 'pa-btn', '评估本轮'));
   btnEvalNow.type = 'button';
-  btnEvalNow.style.minHeight = '28px';
-  btnEvalNow.style.fontSize = '11px';
   bindMobileSafeTap(btnEvalNow, async () => {
     btnEvalNow.disabled = true;
     try {
@@ -1352,27 +1463,28 @@ export function mountFloatingModal(controller) {
   // --- 详情页 Tab 6：心声行动（每轮填表与数值修正后自动结合数值输出内心想法与接下来行为表现，可手动修改） ---
   const projCard = el('div', 'pa-card');
   const projHead = el('div', 'pa-row-between');
-  projHead.appendChild(el('span', 'pa-section-title', '💭 此时内心想法与接下来行为表现'));
+  projHead.appendChild(el('span', 'pa-section-title', '心声与行动'));
   const projSourceBadge = el('span', 'pa-badge pa-badge-ok', '结合数值推演');
   projHead.appendChild(projSourceBadge);
   const projMetricsLine = el('div', 'pa-muted', '');
 
-  const lblThought = el('div', 'pa-section-title', '💭 此时人物内心想法（可手动修改）');
+  const lblThought = el('div', 'pa-label', '内心想法');
   const txtInnerThought = /** @type {HTMLTextAreaElement} */ (el('textarea', 'pa-textarea'));
   txtInnerThought.rows = 3;
   txtInnerThought.placeholder = '每轮填表或微调数值后自动生成，也可直接手动改写…';
 
-  const lblNextBeh = el('div', 'pa-section-title', '🎬 接下来行为表现（可手动修改）');
+  const lblNextBeh = el('div', 'pa-label', '接下来的行为');
   const txtNextBehavior = /** @type {HTMLTextAreaElement} */ (el('textarea', 'pa-textarea'));
   txtNextBehavior.rows = 3;
   txtNextBehavior.placeholder = '结合当前情绪张力与防御机制推演接下来的语气、动作与回应策略…';
 
   const saveManualProjection = () => {
+    const innerThought = txtInnerThought.value.trim().slice(0, 320);
+    const nextBehavior = txtNextBehavior.value.trim().slice(0, 320);
     mutateSelected(
       (d) => {
         d.liveProjection = {
-          innerThought: txtInnerThought.value.trim().slice(0, 320),
-          nextBehavior: txtNextBehavior.value.trim().slice(0, 320),
+        innerThought, nextBehavior,
           updatedAt: Date.now(),
           source: 'manual',
           manualOverride: true,
@@ -1386,18 +1498,19 @@ export function mountFloatingModal(controller) {
   txtNextBehavior.addEventListener('change', saveManualProjection);
 
   const projBtns = el('div', 'pa-btn-grid');
-  const btnResynthProj = /** @type {HTMLButtonElement} */ (el('button', 'pa-btn', '🔄 按当前数值重新推演'));
+  const btnResynthProj = /** @type {HTMLButtonElement} */ (el('button', 'pa-btn', '重新推演'));
   btnResynthProj.type = 'button';
-  const btnApplyProjNow = /** @type {HTMLButtonElement} */ (el('button', 'pa-btn pa-btn-primary', '⚡ 保存并生效到下一句'));
+  const btnApplyProjNow = /** @type {HTMLButtonElement} */ (el('button', 'pa-btn pa-btn-primary', '保存并写入'));
   btnApplyProjNow.type = 'button';
   bindMobileSafeTap(btnResynthProj, async () => {
     if (!selectedCharKey) return;
     btnResynthProj.disabled = true;
+    const requestKey = selectedCharKey;
     const orig = btnResynthProj.textContent;
-    btnResynthProj.textContent = '⏳ 正在结合剧情与数值推演…';
+    btnResynthProj.textContent = '正在结合剧情与数值推演…';
     try {
       const res = await controller.resynthesizeLiveProjection(selectedCharKey);
-      if (res?.profile) {
+      if (res?.profile && requestKey === selectedCharKey && rosterChat === res.profile.chatKey) {
         draftProfile = normalizeCharacterProfile(res.profile);
         txtInnerThought.value = draftProfile.liveProjection?.innerThought || '';
         txtNextBehavior.value = draftProfile.liveProjection?.nextBehavior || '';
@@ -1414,6 +1527,7 @@ export function mountFloatingModal(controller) {
   bindMobileSafeTap(btnApplyProjNow, async () => {
     const targetKeyAtStart = selectedCharKey;
     if (!targetKeyAtStart) return;
+    const chatAtStart = rosterChat;
     const thoughtVal = txtInnerThought.value.trim().slice(0, 320);
     const behVal = txtNextBehavior.value.trim().slice(0, 320);
     await controller.updateCharacterFromUI(targetKeyAtStart, (d) => {
@@ -1426,8 +1540,9 @@ export function mountFloatingModal(controller) {
       };
       return d;
     });
+    if (selectedCharKey !== targetKeyAtStart || controller.getRuntimeSnapshot().chatKey !== chatAtStart) return;
     await controller.applyManualInjectionNow(targetKeyAtStart);
-    showToast('已保存内心想法与行为表现并写入下一句指令', 'ok');
+    reportInjection();
     await refreshPhone();
   });
   projBtns.appendChild(btnResynthProj);
@@ -1441,18 +1556,18 @@ export function mountFloatingModal(controller) {
   projCard.appendChild(txtNextBehavior);
   projCard.appendChild(projBtns);
   projCard.appendChild(
-    el('div', 'pa-muted', '说明：每轮对话演化或手动调整上方滑块数值后会自动更新；你手动改写后的内容会直接随下一条消息发出并影响回复。'),
+    el('div','pa-muted','改写后将保留这段心声，直到你重新推演或调整相关参数。'),
   );
   detailTabs.projection.body.appendChild(projCard);
 
   // --- 长期情感底色（角色卡有则时刻同步，没有则插件自主慢速演化） ---
   const ltCard = el('div', 'pa-card');
-  ltCard.appendChild(el('div', 'pa-section-title', '💗 长期情感底色（卡同步 / 自主演化）'));
+  ltCard.appendChild(el('div', 'pa-section-title', '长期情感'));
   /** @type {Record<string, { slider: ReturnType<typeof createPrecisionSlider>, badge: HTMLElement }>} */
   const ltControls = {};
   for (const k of LONG_TERM_AFFECT_KEYS) {
     const sp = LONG_TERM_AFFECT_SPECS[k];
-    const badge = el('span', 'pa-badge', '🧠 自主演化');
+    const badge = el('span', 'pa-badge', '自主演化');
     const slider = createPrecisionSlider({
       label: sp.label,
       min: sp.min,
@@ -1475,14 +1590,14 @@ export function mountFloatingModal(controller) {
   const ltExtrasBox = el('div', 'pa-row-between');
   ltCard.appendChild(ltExtrasBox);
   ltCard.appendChild(
-    el('div', 'pa-muted', '规则：若酒馆变量或回复状态栏已有某属性，将自动标记「🔗 卡同步」时刻对齐；没有的维度由插件按每轮情景慢速自主演化。'),
+    el('div', 'pa-muted', '规则：若酒馆变量或回复状态栏已有某属性，将自动标记「卡同步」时刻对齐；没有的维度由插件按每轮情景慢速自主演化。'),
   );
   detailTabs.projection.body.appendChild(ltCard);
 
   // --- 活人感：关系表现、角色称呼谱、生活切片与本轮脉冲观测 ---
   const rapCard = el('div', 'pa-card');
   const rapHead = el('div', 'pa-row-between');
-  rapHead.appendChild(el('span', 'pa-section-title', '✨ 活人感与关系表现'));
+  rapHead.appendChild(el('span', 'pa-section-title', '关系与称呼'));
   const moodTagBadge = el('span', 'pa-badge pa-badge-ok', '气场：平稳');
   rapHead.appendChild(moodTagBadge);
   const impulseTraceLine = el('div', 'pa-muted', '本轮脉冲：尚未触发');
@@ -1494,7 +1609,7 @@ export function mountFloatingModal(controller) {
     max: 100,
     color: '#f472b6',
     lockPath: 'rapport.intimacy',
-    onValue: (v, deb) => mutateSelected((d) => { d.rapport.intimacy = v; }, deb),
+    onValue: (v, deb) => mutateSelected((d) => { d.rapport.intimacy = v; d.longTermAffect.affection = v; }, deb),
     onToggleLock: handleToggleLock,
   });
   const slRapPlay = createPrecisionSlider({
@@ -1511,7 +1626,7 @@ export function mountFloatingModal(controller) {
     min: 0,
     max: 100,
     color: '#a78bfa',
-    lockPath: 'rapport.dependence',
+    onValue: (v, deb) => mutateSelected((d) => { d.rapport.dependence = v; d.longTermAffect.dependence = v; }, deb),
     onValue: (v, deb) => mutateSelected((d) => { d.rapport.dependence = v; }, deb),
     onToggleLock: handleToggleLock,
   });
@@ -1520,11 +1635,12 @@ export function mountFloatingModal(controller) {
   inpLifeSlice.type = 'text';
   inpLifeSlice.placeholder = '今日生活切片（例如：刚在茶楼喝到一杯偏苦的茶…）';
   inpLifeSlice.addEventListener('change', () => {
+    const text = inpLifeSlice.value.trim().slice(0,180);
     mutateSelected(
       (d) => {
         d.rapport.lifeSlice = {
           date: new Date().toISOString().slice(0, 10),
-          text: inpLifeSlice.value.trim().slice(0, 180),
+          text,
         };
       },
       false,
@@ -1544,18 +1660,21 @@ export function mountFloatingModal(controller) {
   inpAddrMin.min = '0';
   inpAddrMin.max = '100';
   inpAddrMin.placeholder = '最低亲密度 (0-100)';
-  const btnAddAddr = /** @type {HTMLButtonElement} */ (el('button', 'pa-btn pa-btn-full', '＋ 添加角色专属称呼'));
+  const btnAddAddr = /** @type {HTMLButtonElement} */ (el('button', 'pa-btn pa-btn-full', '+ 添加角色专属称呼'));
   btnAddAddr.type = 'button';
   bindMobileSafeTap(btnAddAddr, () => {
     const term = inpAddrTerm.value.trim();
     if (!term) return;
+    if (draftProfile.rapport.addressLadder.length >= 12) return showToast('已有 12 个称呼，请先移除一项', 'err');
     const minInt = Number(inpAddrMin.value);
+    const id = createId('addr');
+    const when = inpAddrWhen.value.trim().slice(0,80);
     mutateSelected(
       (d) => {
         d.rapport.addressLadder.push({
-          id: createId('addr'),
+        id,
           term: term.slice(0, 24),
-          when: inpAddrWhen.value.trim().slice(0, 80),
+        when,
           minIntimacy: Number.isFinite(minInt) ? clamp(minInt, 0, 100, 0) : 0,
           moods: [],
         });
@@ -1585,16 +1704,16 @@ export function mountFloatingModal(controller) {
   detailTabs.projection.body.appendChild(rapCard);
 
   const casualCard = el('div', 'pa-card');
-  casualCard.appendChild(el('div', 'pa-section-title', '🗂️ 本聊天随口记忆库（十几轮后随机翻旧账）'));
+  casualCard.appendChild(el('div', 'pa-section-title', '随口记忆'));
   const casualListBox = el('div', 'pa-stack');
   casualCard.appendChild(casualListBox);
   detailTabs.projection.body.appendChild(casualCard);
 
   // ==================== 3. 独立「⚙️ 设置与 API」页（世界书索引 + API + 系统开关） ====================
   const worldCard = el('div', 'pa-card');
-  worldCard.appendChild(el('div', 'pa-section-title', '📚 世界书索引与检测'));
+  worldCard.appendChild(el('div', 'pa-section-title', '世界书索引'));
   const btnInspectWorld = /** @type {HTMLButtonElement} */ (
-    el('button', 'pa-btn pa-btn-primary pa-btn-full', '🔍 索引当前已启用世界书')
+    el('button', 'pa-btn pa-btn-primary pa-btn-full', '检测已启用的世界书')
   );
   btnInspectWorld.type = 'button';
   const worldStatusBanner = el('div', 'pa-status-banner pa-hidden', '');
@@ -1603,12 +1722,12 @@ export function mountFloatingModal(controller) {
   viewSettings.appendChild(worldCard);
 
   const apiSetCard = el('div', 'pa-card');
-  apiSetCard.appendChild(el('div', 'pa-section-title', '🔌 主力 API 设置（支持自动索引模型）'));
+  apiSetCard.appendChild(el('div', 'pa-section-title', '模型连接'));
   const fBaseUrl = mkTxt('Base URL（末尾含 /v1）', 'https://api.openai.com/v1', () => {});
   const fApiKey = mkTxt('API Key', 'sk-...', () => {});
   fApiKey.inp.type = 'password';
   const btnFetchModels = /** @type {HTMLButtonElement} */ (
-    el('button', 'pa-btn pa-btn-primary pa-btn-full', '🔍 自动索引可用模型名 (/models)')
+    el('button', 'pa-btn pa-btn-primary pa-btn-full', '获取模型列表')
   );
   btnFetchModels.type = 'button';
   const apiProbeBanner = el('div', 'pa-status-banner pa-hidden', '');
@@ -1616,9 +1735,9 @@ export function mountFloatingModal(controller) {
   selModels.appendChild(el('option', '', '-- 点上方按钮自动索引模型 --'));
   const fModelName = mkTxt('模型名称（可点选或手填）', 'gemini-2.5-flash / deepseek-chat', () => {});
   const apiBtns = el('div', 'pa-btn-grid');
-  const btnSaveApi = /** @type {HTMLButtonElement} */ (el('button', 'pa-btn pa-btn-primary', '💾 保存 API'));
+  const btnSaveApi = /** @type {HTMLButtonElement} */ (el('button', 'pa-btn pa-btn-primary', '保存配置'));
   btnSaveApi.type = 'button';
-  const btnTestApi = /** @type {HTMLButtonElement} */ (el('button', 'pa-btn', '⚡ 测试连通'));
+  const btnTestApi = /** @type {HTMLButtonElement} */ (el('button', 'pa-btn', '测试连接'));
   btnTestApi.type = 'button';
   apiBtns.appendChild(btnSaveApi);
   apiBtns.appendChild(btnTestApi);
@@ -1632,7 +1751,7 @@ export function mountFloatingModal(controller) {
   viewSettings.appendChild(apiSetCard);
 
   const sysCard = el('div', 'pa-card');
-  sysCard.appendChild(el('div', 'pa-section-title', '⚙️ 运行与悬浮开关'));
+  sysCard.appendChild(el('div', 'pa-section-title', '运行设置'));
   const mkSwitch = (text) => {
     const lbl = el('label', 'pa-switch');
     const chk = /** @type {HTMLInputElement} */ (el('input'));
@@ -1641,12 +1760,12 @@ export function mountFloatingModal(controller) {
     lbl.appendChild(el('span', '', text));
     return { lbl, chk };
   };
-  const swEnabled = mkSwitch('随每轮消息发送五层心理档案，影响模型输出');
-  const swAutoEval = mkSwitch('每轮对话后自动演化人物状态与 LOTS 证据');
-  const swAutoEnroll = mkSwitch('对话出现新人物时自动读取世界书建档');
-  const swShowHud = mkSwitch('在屏幕显示悬浮图标（可拖拽，默认开启）');
+  const swEnabled = mkSwitch('启用心象图谱');
+  const swAutoEval = mkSwitch('回复后自动更新状态与证据');
+  const swAutoEnroll = mkSwitch('自动识别人物并比对世界书');
+  const swShowHud = mkSwitch('显示悬浮图标');
   const btnResetOrbInSettings = /** @type {HTMLButtonElement} */ (
-    el('button', 'pa-btn pa-btn-full', '📍 重置悬浮图标位置')
+    el('button', 'pa-btn pa-btn-full', '重置悬浮位置')
   );
   btnResetOrbInSettings.type = 'button';
   sysCard.appendChild(swEnabled.lbl);
@@ -1657,9 +1776,9 @@ export function mountFloatingModal(controller) {
   viewSettings.appendChild(sysCard);
 
   const liveSetCard = el('div', 'pa-card');
-  liveSetCard.appendChild(el('div', 'pa-section-title', '✨ 活人感引擎设置'));
-  const swLiveEnabled = mkSwitch('启用活人感（情绪气场、称呼倾向、随机脉冲、翻旧账）');
-  const swIntimacyEnabled = mkSwitch('启用跨世界观亲密行为互动（含逃生舱防出戏约束）');
+  liveSetCard.appendChild(el('div', 'pa-section-title', '表达与互动'));
+  const swLiveEnabled = mkSwitch('启用动态称呼、情绪与随口回忆');
+  const swIntimacyEnabled = mkSwitch('按世界观与场景调整亲密互动');
   const selWorldTag = /** @type {HTMLSelectElement} */ (el('select', 'pa-select'));
   for (const [val, txt] of [
     ['auto', '世界观标签：自动识别（默认）'],
@@ -1674,7 +1793,7 @@ export function mountFloatingModal(controller) {
   }
   const selExprMode = /** @type {HTMLSelectElement} */ (el('select', 'pa-select'));
   selExprMode.appendChild(Object.assign(document.createElement('option'), { value: 'narrative', textContent: '表达模式：叙事 RP（默认，不拆短句不加错字）' }));
-  selExprMode.appendChild(Object.assign(document.createElement('option'), { value: 'im', textContent: '表达模式：即时聊天 IM（短句口语化）' }));
+  selExprMode.appendChild(Object.assign(document.createElement('option'), { value: 'im', textContent: '表达模式：即时聊天 IM' }));
   const selTimeSource = /** @type {HTMLSelectElement} */ (el('select', 'pa-select'));
   selTimeSource.appendChild(Object.assign(document.createElement('option'), { value: 'off', textContent: '时间感：关闭（默认，尊重剧情自身时间线）' }));
   selTimeSource.appendChild(Object.assign(document.createElement('option'), { value: 'real', textContent: '时间感：跟随现实系统时钟' }));
@@ -1693,27 +1812,26 @@ export function mountFloatingModal(controller) {
   fImpulseCooldown.inp.min = '0';
   fImpulseCooldown.inp.max = '10';
 
-  const samplingTip = el(
-    'div',
-    'pa-muted',
-    '推荐主模型采样（请在酒馆预设中自行调节，插件不覆盖）：Temperature 0.85–1.05；若后端支持（如 DeepSeek/本地模型/OpenRouter 部分模型）可开 Min-P 0.05–0.1（注意：Claude 与 OpenAI 官方接口不支持 Min-P）。',
-  );
+  const samplingTip = el('div','pa-muted','关闭现实时间后，角色将沿用剧情中的时间线。');
+  const fBudget = mkTxt('导演指令字数上限（400–3200）','1350', () => {});
+  Object.assign(fBudget.inp, {type:'number', min:'400', max:'3200'});
+  sysCard.append(fBudget.f);
   const btnCompileWorldInSettings = /** @type {HTMLButtonElement} */ (
-    el('button', 'pa-btn pa-btn-primary pa-btn-full', '🌍 编译当前世界观互动库（本聊天只需一次）')
+    el('button', 'pa-btn pa-btn-primary pa-btn-full', '编译本会话的互动库')
   );
   btnCompileWorldInSettings.type = 'button';
   const worldCompileBanner = el('div', 'pa-status-banner', '当前聊天：内置 72 条跨题材无道具原语（可点上方一键按世界观本土化，全角色共享）');
   bindMobileSafeTap(btnCompileWorldInSettings, async () => {
     btnCompileWorldInSettings.disabled = true;
     const orig = btnCompileWorldInSettings.textContent;
-    btnCompileWorldInSettings.textContent = '⏳ 正在分批编译 (1/3)…';
+    btnCompileWorldInSettings.textContent = '正在分批编译 (1/3)…';
     worldCompileBanner.className = 'pa-status-banner';
     worldCompileBanner.textContent = '正在按世界观分批本土化 36 条代表互动原语（不阻塞聊天，请稍候）…';
     try {
       await saveSettingsFromPhone();
       const res = await controller.compileChatWorldPrimitives({
         onProgress: (done, total, count) => {
-          btnCompileWorldInSettings.textContent = `⏳ 编译中 ${Math.min(done + 1, total)}/${total} (已得 ${count} 条)…`;
+          btnCompileWorldInSettings.textContent = `编译中 ${Math.min(done + 1, total)}/${total} (已得 ${count} 条)…`;
         },
       });
       worldCompileBanner.className = `pa-status-banner ${res.ok ? 'pa-status-ok' : 'pa-status-err'}`;
@@ -1745,7 +1863,7 @@ export function mountFloatingModal(controller) {
   viewSettings.appendChild(liveSetCard);
 
   const backupCard = el('div', 'pa-card');
-  backupCard.appendChild(el('div', 'pa-section-title', '📦 数据备份与还原'));
+  backupCard.appendChild(el('div', 'pa-section-title', '备份与还原'));
   const backupBtns = el('div', 'pa-btn-grid');
   const btnExport = /** @type {HTMLButtonElement} */ (el('button', 'pa-btn', '导出 JSON'));
   btnExport.type = 'button';
@@ -1758,14 +1876,22 @@ export function mountFloatingModal(controller) {
   backupBtns.appendChild(btnImport);
   backupCard.appendChild(backupBtns);
   backupCard.appendChild(fileInput);
+  backupCard.appendChild(el('div', 'pa-muted', '备份包含所有会话的档案、记忆和互动库。API 连接配置仅保留在本机。'));
+  const backupBanner = el('div','pa-status-banner pa-hidden');
+  backupCard.append(backupBanner);
+  const apiFields = [fBaseUrl.inp, fApiKey.inp, fModelName.inp];
+  let apiDirty = false;
+  apiFields.forEach(input => input.addEventListener('input', () => { apiDirty = true; }));
+
   viewSettings.appendChild(backupCard);
 
-  const saveSettingsFromPhone = async () => {
+  const saveSettingsFromPhone = async (saveApi = true) => {
     const next = normalizeSettings(controller.getRuntimeSnapshot().settings);
     next.enabled = Boolean(swEnabled.chk.checked);
     next.autoEvaluateOnMessage = Boolean(swAutoEval.chk.checked);
     next.autoEnrollOnChat = Boolean(swAutoEnroll.chk.checked);
     next.showFloatingHud = Boolean(swShowHud.chk.checked);
+    next.maxPromptChars = Number(fBudget.inp.value) || 1350;
     next.liveliness = {
       ...next.liveliness,
       enabled: Boolean(swLiveEnabled.chk.checked),
@@ -1777,9 +1903,12 @@ export function mountFloatingModal(controller) {
       impulseBaseRate: clamp(Number(fImpulseRate.inp.value), 0, 0.35, 0.15),
       impulseCooldownTurns: Math.round(clamp(Number(fImpulseCooldown.inp.value), 0, 10, 3)),
     };
-    next.api.baseUrl = fBaseUrl.inp.value.trim();
-    next.api.apiKey = fApiKey.inp.value.trim();
-    next.api.model = fModelName.inp.value.trim();
+    if (saveApi) {
+      next.api.baseUrl = fBaseUrl.inp.value.trim();
+      next.api.apiKey = fApiKey.inp.value.trim();
+      next.api.model = fModelName.inp.value.trim();
+      apiDirty = false;
+    }
     await controller.updateSettings(next);
   };
   for (const c of [
@@ -1795,9 +1924,10 @@ export function mountFloatingModal(controller) {
     selThoughtMode,
     fImpulseRate.inp,
     fImpulseCooldown.inp,
+    fBudget.inp,
   ]) {
     c.addEventListener('change', () => {
-      saveSettingsFromPhone().catch((err) => {
+    saveSettingsFromPhone(false).catch((err) => {
         showToast(`保存设置失败：${err instanceof Error ? err.message : String(err)}`, 'err');
       });
     });
@@ -1806,7 +1936,7 @@ export function mountFloatingModal(controller) {
     try {
       if (!swShowHud.chk.checked) {
         swShowHud.chk.checked = true;
-        await saveSettingsFromPhone();
+        await saveSettingsFromPhone(false);
       }
       resetFloatingOrbPosition();
       showToast('已重置悬浮图标到默认位置', 'ok');
@@ -1817,7 +1947,7 @@ export function mountFloatingModal(controller) {
   bindMobileSafeTap(btnInspectWorld, async () => {
     btnInspectWorld.disabled = true;
     const orig = btnInspectWorld.textContent;
-    btnInspectWorld.textContent = '⏳ 正在索引世界书…';
+    btnInspectWorld.textContent = '正在索引世界书…';
     worldStatusBanner.className = 'pa-status-banner';
     worldStatusBanner.textContent = '正在扫描酒馆全局世界书、当前聊天世界书与内嵌词条…';
     try {
@@ -1858,7 +1988,7 @@ export function mountFloatingModal(controller) {
   bindMobileSafeTap(btnFetchModels, async () => {
     btnFetchModels.disabled = true;
     const orig = btnFetchModels.textContent;
-    btnFetchModels.textContent = '⏳ 正在索引模型…';
+    btnFetchModels.textContent = '正在索引模型…';
     apiProbeBanner.className = 'pa-status-banner';
     apiProbeBanner.textContent = '正在请求 /models 索引可用模型…';
     try {
@@ -1869,7 +1999,7 @@ export function mountFloatingModal(controller) {
       showToast(r.message, r.ok ? 'ok' : 'err');
       if (r.ok && r.models.length > 0) {
         clear(selModels);
-        selModels.appendChild(el('option', '', `-- 共 ${r.models.length} 个模型，点选填入 --`));
+      selModels.appendChild(Object.assign(el('option', '', '选择模型（共 ' + r.models.length + ' 个）'), {value:''}));
         for (const m of r.models) {
           const o = document.createElement('option');
           o.value = m;
@@ -1895,7 +2025,7 @@ export function mountFloatingModal(controller) {
   bindMobileSafeTap(btnTestApi, async () => {
     btnTestApi.disabled = true;
     const orig = btnTestApi.textContent;
-    btnTestApi.textContent = '⏳ 测试中…';
+    btnTestApi.textContent = '测试中…';
     apiProbeBanner.className = 'pa-status-banner';
     apiProbeBanner.textContent = '正在测试连通性…';
     try {
@@ -1933,446 +2063,522 @@ export function mountFloatingModal(controller) {
   fileInput.addEventListener('change', async () => {
     const f = fileInput.files?.[0];
     if (!f) return;
-    const r = await controller.importBackupJson(await f.text());
-    apiProbeBanner.className = `pa-status-banner ${r.ok ? 'pa-status-ok' : 'pa-status-err'}`;
-    apiProbeBanner.textContent = r.ok ? `成功导入 ${r.count} 个人物档案` : `导入失败：${r.error}`;
+    if (!confirm('导入会更新同名档案和对应会话的记忆，保留本机 API 配置。确认继续？')) return;
+    try {
+      const r = await controller.importBackupJson(await f.text());
+      const message = r.ok ? '已还原 ' + r.count + ' 个人物档案' : '导入失败：' + r.error;
+      backupBanner.className = 'pa-status-banner ' + (r.ok ? 'pa-status-ok' : 'pa-status-err');
+      backupBanner.textContent = message;
+      showToast(message, r.ok ? 'ok' : 'err');
+    } catch (err) {
+      showToast('无法导入：' + err.message, 'err');
+    }
   });
 
-  // ==================== 详情渲染与小手机整体刷新 ====================
+  // ==================== 详情渲染与面板整体刷新 ====================
+  // Editing only redraws the active tab. The other five sections keep their DOM intact.
+  const reportInjection = () => {
+    const snap = controller.getRuntimeSnapshot();
+    if (!snap.settings.enabled) showToast('引擎已暂停，未写入指令', 'err');
+    else if (!snap.lastInjectionMeta?.ok) showToast('指令已生成，宿主接口未就绪', 'err');
+    else showToast('已更新酒馆指令，生成时会按在场人物重新计算', 'ok');
+  };
+  let memoryRequest = 0;
+  const pagePairs = [
+    [detailTabs.live.body,[previewCard, lockCard, liveAffectCard, sceneEnvCard],[sdtCard]],
+    [detailTabs.traits.body,[l1Card],[l2Card]],
+    [detailTabs.adapt.body,[relCard,copingCard],[motiveCard,capsCard,schemaCard]],
+    [detailTabs.narr5p.body,[loreRebtn,loreStatusBanner,coreCard,narrCard],[socialNetCard,eco5pCard]],
+    [detailTabs.lots.body,[discCard,histCard],[lotsAddCard]],
+    [detailTabs.projection.body,[projCard,ltCard],[rapCard,casualCard]],
+    [viewSettings,[sysCard,apiSetCard,worldCard,backupCard],[liveSetCard]],
+  ];
+  for (const [page, left, right] of pagePairs) {
+    const grid = el('div','pa-columns');
+    const a = el('div','pa-stack');
+    const b = el('div','pa-stack');
+    a.append(...left);
+    b.append(...right);
+    grid.append(a, b);
+    page.append(grid);
+  }
+  for (const [input, label] of [[selTone,'叙事基调'], [selTheme,'叙事主题'], [selSceneType,'新场景类型'],
+    [selGross,'情绪调节阶段'],[selVaillant,'防御层级'],[inpRelClose,'亲近程度'],[inpRelTension,'关系张力']]) {
+    const field = el('label', 'pa-field');
+    input.before(field);
+    field.append(el('span','pa-label', label), input);
+  }
+  // The first column keeps an overview of the four live measurements above the controls.
+  liveAffectCard.parentElement.prepend(liveAffectCard);
+  liveAffectCard.classList.add('pa-pulses');
+  sdtCard.parentElement.prepend(previewCard, lockCard);
+  selModels.firstChild.value = '';
+  for (const [field, name] of [[selGross,'情绪调节阶段'],[selVaillant,'心理防御层级'],[selSchemaType,'图式类型'],
+    [selTone,'叙事基调'],[selTheme,'叙事主题'],[selSceneType,'场景类型'],[selRelType,'关系类型'],[selLotsSource,'证据来源'],
+    [selModels,'可用模型'],[selWorldTag,'世界观'],[selExprMode,'表达模式'],[selTimeSource,'时间来源'],[selThoughtMode,'心声模式']]) {
+    field.setAttribute('aria-label',name);
+  }
+  for (const field of phoneFrame.querySelectorAll('input[placeholder], textarea[placeholder]')) {
+    if (!field.hasAttribute('aria-label') && !field.labels.length) field.setAttribute('aria-label', field.placeholder);
+  }
+  for (const title of phoneFrame.querySelectorAll('.pa-section-title')) {
+    const text = title.textContent;
+    const glyph = /关系图|动机|人际/.test(text) ? 'network' : /情绪|需求|长期|特质|气质/.test(text) ? 'pulse'
+      : /设置|连接|互动/.test(text) ? 'tune' : /心声|性格/.test(text) ? 'moon' : 'book';
+    title.prepend(icon(glyph));
+  }
+  const isEditing = input => document.activeElement === input;
+
+  // Limit the expensive preview calculation to the active profile and screen.
   const renderDetail = () => {
     if (!draftProfile) return;
     const p = draftProfile;
     navTitleEl.textContent = p.characterName;
 
-    const preview = buildLivePreview(p);
-    clear(previewLinesBox);
-    for (const line of preview.previewLines) {
-      previewLinesBox.appendChild(el('div', 'pa-preview-line', line));
-    }
-    const snapNow = controller.getRuntimeSnapshot();
-    const meta = snapNow?.lastInjectionMeta;
-    if (meta && meta.chars > 0) {
-      const dt = new Date(meta.injectedAt || Date.now());
-      const ts = `${String(dt.getHours()).padStart(2, '0')}:${String(dt.getMinutes()).padStart(2, '0')}:${String(dt.getSeconds()).padStart(2, '0')}`;
-      const targetStr = Array.isArray(meta.targets) && meta.targets.length > 0 ? meta.targets.join('、') : p.characterName;
-      injectStatusBanner.className = `pa-status-banner ${meta.ok ? 'pa-status-ok' : 'pa-status-err'}`;
-      injectStatusBanner.textContent = meta.ok
-        ? `✅ 已随输入注入主模型（深度${meta.depth} · ${meta.chars}字 · ${targetStr} · ${ts}）`
-        : `⚠️ 提示词已生成（${meta.chars}字），但酒馆 setExtensionPrompt 接口未就绪`;
-    } else {
-      injectStatusBanner.className = 'pa-status-banner';
-      injectStatusBanner.textContent = '⏳ 准备就绪：你发送下一条消息时会自动在生成前注入主模型（深度1）';
-    }
-    rawPromptPre.textContent = snapNow?.lastInjectedPrompt || preview.promptPreview;
-
     const locks = p.manualLocks || { characterLocked: false, lockedPaths: [] };
     const lockSet = new Set(locks.lockedPaths || []);
     const allLocked = locks.characterLocked === true;
-    chkCharLock.checked = allLocked;
-
-    for (const k of LIVE_STATE_KEYS) liveSliders[k].sync(p.layer3_adaptations.state[k], allLocked || lockSet.has(`state.${k}`));
-    for (const k of SDT_KEYS) sdtSliders[k].sync(p.layer3_adaptations.state.sdt[k], allLocked || lockSet.has(`state.sdt.${k}`));
-    sliderFriction.sync(p.layer5_ecology5p.sceneFriction, allLocked || lockSet.has('layer5.sceneFriction'));
-    sliderSupport.sync(p.layer5_ecology5p.availableSupport, allLocked || lockSet.has('layer5.availableSupport'));
-
-    for (const k of TEMPERAMENT_KEYS) tempSliders[k].sync(p.layer1_temperament[k], allLocked || lockSet.has(`layer1.${k}`));
-    if (document.activeElement !== txtStimulusNotes) txtStimulusNotes.value = p.layer1_temperament.stimulusNotes || '';
-
-    for (const k of HEXACO_KEYS) hexSliders[k].sync(p.layer2_traits.hexaco[k], allLocked || lockSet.has(`layer2.${k}`));
-    for (const [fk, inp] of Object.entries(facetInputs)) {
-      if (document.activeElement !== inp) {
-        const fv = p.layer2_traits.facets[fk];
-        inp.value = fv === null || fv === undefined ? '' : fmtScore(fv);
+    if (activeTab === 'live') {
+      portrait.sync(p);
+      const snapNow = controller.getRuntimeSnapshot();
+      const preview = buildLivePreview(p, { maxChars: snapNow.settings.maxPromptChars });
+      clear(previewLinesBox);
+      for (const line of preview.previewLines) {
+        previewLinesBox.appendChild(el('div', 'pa-preview-line', line));
       }
-    }
-    if (document.activeElement !== txtTraitNotes) txtTraitNotes.value = p.layer2_traits.traitExpressionNotes || '';
-
-    slAttAnx.sync(p.layer3_adaptations.attachment.anxiety, allLocked || lockSet.has('attachment.anxiety'));
-    slAttAvd.sync(p.layer3_adaptations.attachment.avoidance, allLocked || lockSet.has('attachment.avoidance'));
-    slIpcAgency.sync(p.layer3_adaptations.ipc.agency, allLocked || lockSet.has('ipc.agency'));
-    slIpcComm.sync(p.layer3_adaptations.ipc.communion, allLocked || lockSet.has('ipc.communion'));
-    slSchOpen.sync(p.layer3_adaptations.schwartz.opennessVsConservation, false);
-    slSchTrans.sync(p.layer3_adaptations.schwartz.transcendenceVsEnhancement, false);
-    if (document.activeElement !== inpPriorityVals) inpPriorityVals.value = (p.layer3_adaptations.schwartz.priorityValues || []).join(', ');
-    if (document.activeElement !== inpMotiveGap) inpMotiveGap.value = p.layer3_adaptations.implicitMotives.explicitVsImplicitGap || '';
-    selGross.value = p.layer3_adaptations.grossRegulation.preferredStage;
-    selVaillant.value = p.layer3_adaptations.vaillantDefenses.primaryLevel;
-    if (document.activeElement !== inpVaillantMechs) inpVaillantMechs.value = (p.layer3_adaptations.vaillantDefenses.mechanisms || []).join(', ');
-
-    clear(capsListBox);
-    if (p.layer3_adaptations.capsRules.length === 0) {
-      capsListBox.appendChild(el('div', 'pa-muted', '暂无 CAPS 条件规则'));
-    } else {
-      for (const r of p.layer3_adaptations.capsRules) {
-        const item = el('div', 'pa-item-card');
-        const top = el('div', 'pa-row-between');
-        top.appendChild(el('span', 'pa-badge', `If: ${r.ifCueText}`));
-        const del = /** @type {HTMLButtonElement} */ (el('button', 'pa-btn pa-btn-danger', '删'));
-        del.type = 'button';
-        del.style.minHeight = '24px';
-        del.style.padding = '1px 7px';
-        del.style.fontSize = '11px';
-        bindMobileSafeTap(del, () => mutateSelected((d) => {
-          d.layer3_adaptations.capsRules = d.layer3_adaptations.capsRules.filter((x) => x.id !== r.id);
-        }, false));
-        top.appendChild(del);
-        item.appendChild(top);
-        item.appendChild(el('div', 'pa-muted', `Then: ${r.thenBehaviorText}`));
-        capsListBox.appendChild(item);
-      }
-    }
-
-    clear(schemaListBox);
-    if (p.layer3_adaptations.schemas.length === 0) {
-      schemaListBox.appendChild(el('div', 'pa-muted', '暂无图式记录'));
-    } else {
-      for (const s of p.layer3_adaptations.schemas) {
-        const item = el('div', 'pa-item-card');
-        const top = el('div', 'pa-row-between');
-        top.appendChild(el('span', 'pa-badge pa-badge-warn', `${s.schemaType} · ${fmtScore(s.activation)}`));
-        const del = /** @type {HTMLButtonElement} */ (el('button', 'pa-btn pa-btn-danger', '删'));
-        del.type = 'button';
-        del.style.minHeight = '24px';
-        del.style.padding = '1px 7px';
-        del.style.fontSize = '11px';
-        bindMobileSafeTap(del, () => mutateSelected((d) => {
-          d.layer3_adaptations.schemas = d.layer3_adaptations.schemas.filter((x) => x.id !== s.id);
-        }, false));
-        top.appendChild(del);
-        item.appendChild(top);
-        item.appendChild(el('div', 'pa-muted', s.coreBeliefText));
-        schemaListBox.appendChild(item);
-      }
-    }
-
-    const ic = p.immutableCore || { summary: '', locked: false };
-    if (document.activeElement !== txtImmutableCore) txtImmutableCore.value = ic.summary || '';
-    coreLockBadge.className = `pa-badge ${ic.locked ? 'pa-badge-warn' : ''}`;
-    coreLockBadge.textContent = ic.locked ? '🔒 已确定 · AI 不可改' : '🔓 待确认';
-    btnConfirmCore.textContent = ic.locked
-      ? '💾 保存手动修改（AI 仍不可修改此栏）'
-      : '🔒 确定性格底色（确认后 AI 永不再修改）';
-
-    const stNow = p.layer3_adaptations.state;
-    const proj = p.liveProjection || {};
-    const synthFallback = synthesizeLiveProjection(p);
-    projMetricsLine.textContent = `当前数值：效价 ${fmtScore(stNow.valence)} · 唤醒 ${fmtScore(stNow.arousal)} · 精力 ${fmtScore(stNow.energy)} · 张力 ${fmtScore(stNow.tension)} ｜ ${synthFallback.summaryBadge}`;
-    projSourceBadge.className = `pa-badge ${proj.source === 'manual' ? 'pa-badge-warn' : 'pa-badge-ok'}`;
-    projSourceBadge.textContent =
-      proj.source === 'manual' ? '已手动改写' : proj.source === 'ai' ? 'AI 结合数值生成' : '数值实时推演';
-    if (document.activeElement !== txtInnerThought) {
-      txtInnerThought.value = proj.innerThought || synthFallback.innerThought;
-    }
-    if (document.activeElement !== txtNextBehavior) {
-      txtNextBehavior.value = proj.nextBehavior || synthFallback.nextBehavior;
-    }
-
-    const moodInfo = deriveMoodTag(p);
-    const addrInfo = selectAddressTerm(p, moodInfo);
-    moodTagBadge.textContent = addrInfo.term ? `气场：${moodInfo.label} · 倾向「${addrInfo.term}」` : `气场：${moodInfo.label}`;
-    const trace = controller.getRuntimeSnapshot().lastLivelinessTrace;
-    if (trace?.sceneContext) {
-      const sc = trace.sceneContext;
-      sceneCtxLine.textContent = `当前场景门控：${sc.worldLabel} · ${sc.presenceLabel} · 紧张度 Lv.${sc.tensionLevel}`;
-    } else {
-      sceneCtxLine.textContent = '当前场景门控：等待对话自动检测（世界观 / 在场 / 紧张度）';
-    }
-    impulseTraceLine.textContent =
-      trace && trace.impulseTriggered
-        ? `最近脉冲（第 ${trace.turnIndex} 轮 · ${trace.characterName}）：[${trace.impulseLabel}]`
-        : '最近脉冲：本轮未触发（处于自然对话节奏或冷却中）';
-
-    const lt = p.longTermAffect || {};
-    for (const k of LONG_TERM_AFFECT_KEYS) {
-      const ctrl = ltControls[k];
-      if (!ctrl) continue;
-      ctrl.slider.sync(lt[k] ?? LONG_TERM_AFFECT_SPECS[k].defaultVal, allLocked || lockSet.has(`longTermAffect.${k}`));
-      const meta = lt.syncMeta?.[k];
-      if (meta?.mode === 'synced') {
-        ctrl.badge.className = 'pa-badge pa-badge-ok';
-        ctrl.badge.textContent = meta.sourceKey ? `🔗 同步:${meta.sourceKey}` : '🔗 卡同步';
+      const meta = snapNow?.lastInjectionMeta;
+      const isTarget = meta?.targets?.includes(p.characterName);
+      const ready = snapNow.settings.enabled;
+      injectStatusBanner.className = 'pa-status-banner';
+      if (!ready) {
+        injectStatusBanner.textContent = '引擎已暂停';
+      } else if (isTarget && meta.chars > 0) {
+        injectStatusBanner.classList.add(meta.ok ? 'pa-status-ok' : 'pa-status-err');
+        const verb = meta.trigger === 'intercept' ? '生成前已写入' : '已更新酒馆指令';
+        injectStatusBanner.textContent = meta.ok ? verb + ' · ' + meta.chars + ' 字 · 深度 ' + meta.depth + ' · ' + meta.targets.join('、') : '酒馆接口未就绪，仅显示预览';
       } else {
-        ctrl.badge.className = 'pa-badge';
-        ctrl.badge.textContent = '🧠 自主演化';
+        injectStatusBanner.textContent = '本地预览 · 人物在场时随消息写入';
       }
+      rawPromptPre.textContent = ready && isTarget && snapNow.lastInjectedPrompt || preview.promptPreview;
+      chkCharLock.checked = allLocked;
+
+      for (const k of LIVE_STATE_KEYS) liveSliders[k].sync(p.layer3_adaptations.state[k], allLocked || lockSet.has(`state.${k}`));
+      for (const k of SDT_KEYS) sdtSliders[k].sync(p.layer3_adaptations.state.sdt[k], allLocked || lockSet.has(`state.sdt.${k}`));
+      sliderFriction.sync(p.layer5_ecology5p.sceneFriction, allLocked || lockSet.has('layer5.sceneFriction'));
+      sliderSupport.sync(p.layer5_ecology5p.availableSupport, allLocked || lockSet.has('layer5.availableSupport'));
+      return;
     }
-    clear(ltExtrasBox);
-    const extras = Array.isArray(lt.syncedExtras) ? lt.syncedExtras : [];
-    if (extras.length > 0) {
-      for (const ex of extras) {
-        ltExtrasBox.appendChild(el('span', 'pa-badge pa-badge-ok', `🔗 ${ex.key}: ${fmtScore(ex.value)}`));
+    if (activeTab === 'traits') {
+
+      for (const k of TEMPERAMENT_KEYS) tempSliders[k].sync(p.layer1_temperament[k], allLocked || lockSet.has(`layer1.${k}`));
+      if (document.activeElement !== txtStimulusNotes) txtStimulusNotes.value = p.layer1_temperament.stimulusNotes || '';
+
+      for (const k of HEXACO_KEYS) hexSliders[k].sync(p.layer2_traits.hexaco[k], allLocked || lockSet.has(`layer2.${k}`));
+      for (const [fk, inp] of Object.entries(facetInputs)) {
+        if (document.activeElement !== inp) {
+          const fv = p.layer2_traits.facets[fk];
+          inp.value = fv === null || fv === undefined ? '' : fmtScore(fv);
+        }
       }
+      if (document.activeElement !== txtTraitNotes) txtTraitNotes.value = p.layer2_traits.traitExpressionNotes || '';
+      return;
     }
+    if (activeTab === 'adapt') {
 
-    const rap = p.rapport || { intimacy: 20, playfulness: 40, dependence: 20, addressLadder: [], lifeSlice: { text: '' } };
-    slRapIntimacy.sync(rap.intimacy, allLocked || lockSet.has('rapport.intimacy'));
-    slRapPlay.sync(rap.playfulness, allLocked || lockSet.has('rapport.playfulness'));
-    slRapDep.sync(rap.dependence, allLocked || lockSet.has('rapport.dependence'));
-    if (document.activeElement !== inpLifeSlice) inpLifeSlice.value = rap.lifeSlice?.text || '';
-
-    clear(addrListBox);
-    if (!Array.isArray(rap.addressLadder) || rap.addressLadder.length === 0) {
-      addrListBox.appendChild(el('div', 'pa-muted', '暂无称呼谱（世界书建档自动提取，或手动添加）'));
-    } else {
-      for (const a of rap.addressLadder) {
-        const item = el('div', 'pa-item-card');
-        const top = el('div', 'pa-row-between');
-        top.appendChild(el('span', 'pa-badge', `「${a.term}」· 亲密≥${Math.round(a.minIntimacy)}`));
-        const del = /** @type {HTMLButtonElement} */ (el('button', 'pa-btn pa-btn-danger', '删'));
-        del.type = 'button';
-        del.style.minHeight = '24px';
-        del.style.padding = '1px 7px';
-        del.style.fontSize = '11px';
-        bindMobileSafeTap(del, () =>
-          mutateSelected(
-            (d) => {
-              d.rapport.addressLadder = d.rapport.addressLadder.filter((x) => x.id !== a.id);
-            },
-            false,
-            { refreshProjection: false },
-          ),
-        );
-        top.appendChild(del);
-        item.appendChild(top);
-        if (a.when) item.appendChild(el('div', 'pa-muted', a.when));
-        addrListBox.appendChild(item);
+      slAttAnx.sync(p.layer3_adaptations.attachment.anxiety, allLocked || lockSet.has('attachment.anxiety'));
+      slAttAvd.sync(p.layer3_adaptations.attachment.avoidance, allLocked || lockSet.has('attachment.avoidance'));
+      slIpcAgency.sync(p.layer3_adaptations.ipc.agency, allLocked || lockSet.has('ipc.agency'));
+      slIpcComm.sync(p.layer3_adaptations.ipc.communion, allLocked || lockSet.has('ipc.communion'));
+      slSchOpen.sync(p.layer3_adaptations.schwartz.opennessVsConservation, allLocked || lockSet.has('schwartz.opennessVsConservation'));
+      slSchTrans.sync(p.layer3_adaptations.schwartz.transcendenceVsEnhancement, allLocked || lockSet.has('schwartz.transcendenceVsEnhancement'));
+      for (const [k, slider] of Object.entries(motiveSliders)) {
+        slider.sync(p.layer3_adaptations.implicitMotives[k], allLocked || lockSet.has('implicitMotives.' + k));
       }
-    }
+      if (document.activeElement !== inpPriorityVals) inpPriorityVals.value = (p.layer3_adaptations.schwartz.priorityValues || []).join(', ');
+      if (document.activeElement !== inpMotiveGap) inpMotiveGap.value = p.layer3_adaptations.implicitMotives.explicitVsImplicitGap || '';
+      selGross.value = p.layer3_adaptations.grossRegulation.preferredStage;
+      selVaillant.value = p.layer3_adaptations.vaillantDefenses.primaryLevel;
+      if (document.activeElement !== inpVaillantMechs) inpVaillantMechs.value = (p.layer3_adaptations.vaillantDefenses.mechanisms || []).join(', ');
 
-    controller.getChatLiveliness().then((chatLive) => {
-      clear(casualListBox);
-      const mems = chatLive?.casualMemories || [];
-      if (mems.length === 0) {
-        casualListBox.appendChild(el('div', 'pa-muted', '暂无随口记忆（聊天中随口提到的喜好/计划会自动收集）'));
+      clear(capsListBox);
+      if (p.layer3_adaptations.capsRules.length === 0) {
+        capsListBox.appendChild(el('div', 'pa-muted', '暂无 CAPS 条件规则'));
       } else {
-        for (const m of mems.slice().reverse().slice(0, 10)) {
+        for (const r of p.layer3_adaptations.capsRules) {
           const item = el('div', 'pa-item-card');
           const top = el('div', 'pa-row-between');
-          top.appendChild(el('span', 'pa-muted', `已提 ${m.recalledCount || 0} 次`));
+          top.appendChild(el('span', 'pa-badge', `If: ${r.ifCueText}`));
           const del = /** @type {HTMLButtonElement} */ (el('button', 'pa-btn pa-btn-danger', '删'));
           del.type = 'button';
-          del.style.minHeight = '24px';
-          del.style.padding = '1px 7px';
-          del.style.fontSize = '11px';
-          bindMobileSafeTap(del, async () => {
-            await controller.deleteCasualMemory(m.id);
-            renderDetail();
-          });
+          bindMobileSafeTap(del, () => mutateSelected((d) => {
+            d.layer3_adaptations.capsRules = d.layer3_adaptations.capsRules.filter((x) => x.id !== r.id);
+          }, false));
           top.appendChild(del);
           item.appendChild(top);
-          item.appendChild(el('div', '', m.text));
-          casualListBox.appendChild(item);
+          item.appendChild(el('div', 'pa-muted', `Then: ${r.thenBehaviorText}`));
+          capsListBox.appendChild(item);
         }
       }
-    }).catch(() => {});
 
-    selTone.value = p.layer4_narrative.sequenceTone;
-    selTheme.value = p.layer4_narrative.themeFocus;
-    if (document.activeElement !== txtAutoReason) txtAutoReason.value = p.layer4_narrative.autobiographicalReasoning || '';
-
-    clear(scenesListBox);
-    if (p.layer4_narrative.nuclearScenes.length === 0) {
-      scenesListBox.appendChild(el('div', 'pa-muted', '暂无核场景'));
-    } else {
-      for (const sc of p.layer4_narrative.nuclearScenes) {
-        const item = el('div', 'pa-item-card');
-        const top = el('div', 'pa-row-between');
-        const typeLabel = sc.type === 'high_point' ? '高峰' : sc.type === 'low_point' ? '低谷' : '转折点';
-        top.appendChild(el('span', 'pa-badge', `[${typeLabel}] ${sc.title}`));
-        const del = /** @type {HTMLButtonElement} */ (el('button', 'pa-btn pa-btn-danger', '删'));
-        del.type = 'button';
-        del.style.minHeight = '24px';
-        del.style.padding = '1px 7px';
-        del.style.fontSize = '11px';
-        bindMobileSafeTap(del, () => mutateSelected((d) => {
-          d.layer4_narrative.nuclearScenes = d.layer4_narrative.nuclearScenes.filter((x) => x.id !== sc.id);
-        }, false));
-        top.appendChild(del);
-        item.appendChild(top);
-        item.appendChild(el('div', 'pa-muted', sc.narrativeText));
-        scenesListBox.appendChild(item);
+      clear(schemaListBox);
+      if (p.layer3_adaptations.schemas.length === 0) {
+        schemaListBox.appendChild(el('div', 'pa-muted', '暂无图式记录'));
+      } else {
+        for (const s of p.layer3_adaptations.schemas) {
+          const item = el('div', 'pa-item-card');
+          const top = el('div', 'pa-row-between');
+          top.appendChild(el('span', 'pa-badge pa-badge-warn', `${s.schemaType} · ${fmtScore(s.activation)}`));
+          const del = /** @type {HTMLButtonElement} */ (el('button', 'pa-btn pa-btn-danger', '删'));
+          del.type = 'button';
+          bindMobileSafeTap(del, () => mutateSelected((d) => {
+            d.layer3_adaptations.schemas = d.layer3_adaptations.schemas.filter((x) => x.id !== s.id);
+          }, false));
+          top.appendChild(del);
+          item.appendChild(top);
+          item.appendChild(el('div', 'pa-muted', s.coreBeliefText));
+          schemaListBox.appendChild(item);
+        }
       }
+      return;
     }
+    if (activeTab === 'narr5p') {
 
-    if (document.activeElement !== fMicro.inp) fMicro.inp.value = p.layer5_ecology5p.ecology.microsystem || '';
-    if (document.activeElement !== fMacro.inp) fMacro.inp.value = p.layer5_ecology5p.ecology.macrosystem || '';
-    if (document.activeElement !== fPresenting.inp) fPresenting.inp.value = p.layer5_ecology5p.fiveP.presenting || '';
-    if (document.activeElement !== fPredisp.inp) fPredisp.inp.value = (p.layer5_ecology5p.fiveP.predisposing || []).join(', ');
-    if (document.activeElement !== fPrecip.inp) fPrecip.inp.value = (p.layer5_ecology5p.fiveP.precipitating || []).join(', ');
-    if (document.activeElement !== fPerpet.inp) fPerpet.inp.value = (p.layer5_ecology5p.fiveP.perpetuating || []).join(', ');
-    if (document.activeElement !== fProtect.inp) fProtect.inp.value = (p.layer5_ecology5p.fiveP.protective || []).join(', ');
+      const ic = p.immutableCore || { summary: '', locked: false };
+      if (document.activeElement !== txtImmutableCore) txtImmutableCore.value = ic.summary || '';
+      coreLockBadge.className = `pa-badge ${ic.locked ? 'pa-badge-warn' : ''}`;
+      coreLockBadge.textContent = ic.locked ? '已锁定' : '待确认';
+      btnConfirmCore.textContent = ic.locked ? '保存并保持锁定' : '确认并锁定性格底色';
+    }
+    if (activeTab === 'projection') {
 
-    // 渲染微系统社会关系网络（SVG 放射图谱 + 交互卡片列表）
-    const socialList = Array.isArray(p.layer5_ecology5p?.socialNetwork) ? p.layer5_ecology5p.socialNetwork : [];
-    socialNetCountBadge.textContent = `${socialList.length} 节点`;
-    clear(socialGraphBox);
-    clear(socialListBox);
+      const stNow = p.layer3_adaptations.state;
+      const proj = p.liveProjection || {};
+      const synthFallback = synthesizeLiveProjection(p);
+      projMetricsLine.textContent = `当前数值：效价 ${fmtScore(stNow.valence)} · 唤醒 ${fmtScore(stNow.arousal)} · 精力 ${fmtScore(stNow.energy)} · 张力 ${fmtScore(stNow.tension)} ｜ ${synthFallback.summaryBadge}`;
+      projSourceBadge.className = `pa-badge ${proj.source === 'manual' ? 'pa-badge-warn' : 'pa-badge-ok'}`;
+      projSourceBadge.textContent =
+        proj.source === 'manual' ? '已手动改写' : proj.source === 'ai' ? 'AI 结合数值生成' : '数值实时推演';
+      if (document.activeElement !== txtInnerThought) {
+        txtInnerThought.value = proj.innerThought || synthFallback.innerThought;
+      }
+      if (document.activeElement !== txtNextBehavior) {
+        txtNextBehavior.value = proj.nextBehavior || synthFallback.nextBehavior;
+      }
 
-    if (socialList.length === 0) {
-      socialGraphBox.appendChild(el('div', 'pa-muted', '暂无结构化社会网络节点。点击上方「对比世界书重新完善」或手动添加关系即可生成关系图谱。'));
-    } else {
-      const SVG_NS = 'http://www.w3.org/2000/svg';
-      const svg = document.createElementNS(SVG_NS, 'svg');
-      svg.setAttribute('viewBox', '0 0 320 220');
-      svg.setAttribute('class', 'pa-social-svg');
-      const cx = 160;
-      const cy = 110;
-      const shown = socialList.slice(0, 10);
-      const radiusX = 112;
-      const radiusY = 76;
+      const moodInfo = deriveMoodTag(p);
+      const addrInfo = selectAddressTerm(p, moodInfo);
+      moodTagBadge.textContent = addrInfo.term ? `气场：${moodInfo.label} · 倾向「${addrInfo.term}」` : `气场：${moodInfo.label}`;
+      const lastTrace = controller.getRuntimeSnapshot().lastLivelinessTrace;
+      const trace = lastTrace?.characterName === p.characterName ? lastTrace : null;
+      if (trace?.sceneContext) {
+        const sc = trace.sceneContext;
+        sceneCtxLine.textContent = `当前场景门控：${sc.worldLabel} · ${sc.presenceLabel} · 紧张度 Lv.${sc.tensionLevel}`;
+      } else {
+        sceneCtxLine.textContent = '当前场景门控：等待对话自动检测（世界观 / 在场 / 紧张度）';
+      }
+      impulseTraceLine.textContent =
+        trace && trace.impulseTriggered
+          ? `最近脉冲（第 ${trace.turnIndex} 轮 · ${trace.characterName}）：[${trace.impulseLabel}]`
+          : '最近脉冲：本轮未触发（处于自然对话节奏或冷却中）';
 
-      shown.forEach((rel, idx) => {
-        const angle = (Math.PI * 2 * idx) / shown.length - Math.PI / 2;
-        const nx = cx + Math.cos(angle) * radiusX;
-        const ny = cy + Math.sin(angle) * radiusY;
-
-        const isTense = rel.tension >= 60;
-        const isWarm = !isTense && rel.closeness >= 70;
-        const stroke = isTense
-          ? '#f43f5e'
-          : rel.relationType === 'romantic'
-            ? '#f472b6'
-            : isWarm
-              ? '#34d399'
-              : '#818cf8';
-        const line = document.createElementNS(SVG_NS, 'line');
-        line.setAttribute('x1', String(cx));
-        line.setAttribute('y1', String(cy));
-        line.setAttribute('x2', String(Math.round(nx)));
-        line.setAttribute('y2', String(Math.round(ny)));
-        line.setAttribute('stroke', stroke);
-        line.setAttribute('stroke-width', String(Math.max(1.4, (rel.closeness / 100) * 3.4)));
-        line.setAttribute('stroke-opacity', '0.82');
-        if (isTense) line.setAttribute('stroke-dasharray', '4 3');
-        svg.appendChild(line);
-
-        // 边标签（身份关系）
-        const mx = (cx + nx) / 2;
-        const my = (cy + ny) / 2;
-        if (rel.roleLabel) {
-          const edgeLbl = document.createElementNS(SVG_NS, 'text');
-          edgeLbl.setAttribute('x', String(Math.round(mx)));
-          edgeLbl.setAttribute('y', String(Math.round(my - 3)));
-          edgeLbl.setAttribute('text-anchor', 'middle');
-          edgeLbl.setAttribute('font-size', '9');
-          edgeLbl.setAttribute('fill', '#cbd5e1');
-          edgeLbl.textContent = rel.roleLabel.slice(0, 6);
-          svg.appendChild(edgeLbl);
+      const lt = p.longTermAffect || {};
+      for (const k of LONG_TERM_AFFECT_KEYS) {
+        const ctrl = ltControls[k];
+        if (!ctrl) continue;
+        ctrl.slider.sync(lt[k] ?? LONG_TERM_AFFECT_SPECS[k].defaultVal, allLocked || lockSet.has(`longTermAffect.${k}`));
+        const meta = lt.syncMeta?.[k];
+        if (meta?.mode === 'synced') {
+          ctrl.badge.className = 'pa-badge pa-badge-ok';
+          ctrl.badge.textContent = meta.sourceKey ? `同步:${meta.sourceKey}` : '卡同步';
+        } else {
+          ctrl.badge.className = 'pa-badge';
+          ctrl.badge.textContent = '自主演化';
         }
+      }
+      clear(ltExtrasBox);
+      const extras = Array.isArray(lt.syncedExtras) ? lt.syncedExtras : [];
+      if (extras.length > 0) {
+        for (const ex of extras) {
+          ltExtrasBox.appendChild(el('span', 'pa-badge pa-badge-ok', `${ex.key}: ${fmtScore(ex.value)}`));
+        }
+      }
 
-        // 查找该关联人物是否已在当前聊天建档
-        const linkedProf = cachedChars.find(
-          (cand) => cand.characterName.toLowerCase() === rel.targetName.toLowerCase(),
-        );
+      const rap = p.rapport || { intimacy: 20, playfulness: 40, dependence: 20, addressLadder: [], lifeSlice: { text: '' } };
+      slRapIntimacy.sync(rap.intimacy, allLocked || lockSet.has('rapport.intimacy'));
+      slRapPlay.sync(rap.playfulness, allLocked || lockSet.has('rapport.playfulness'));
+      slRapDep.sync(rap.dependence, allLocked || lockSet.has('rapport.dependence'));
+      if (document.activeElement !== inpLifeSlice) inpLifeSlice.value = rap.lifeSlice?.text || '';
 
-        const g = document.createElementNS(SVG_NS, 'g');
-        if (linkedProf) {
-          g.style.cursor = 'pointer';
-          g.addEventListener('click', () => {
-            openDetailByKey(linkedProf.characterKey);
+      clear(addrListBox);
+      if (!Array.isArray(rap.addressLadder) || rap.addressLadder.length === 0) {
+        addrListBox.appendChild(el('div', 'pa-muted', '暂无称呼谱（世界书建档自动提取，或手动添加）'));
+      } else {
+        for (const a of rap.addressLadder) {
+          const item = el('div', 'pa-item-card');
+          const top = el('div', 'pa-row-between');
+          top.appendChild(el('span', 'pa-badge', `「${a.term}」· 亲密≥${Math.round(a.minIntimacy)}`));
+          const del = /** @type {HTMLButtonElement} */ (el('button', 'pa-btn pa-btn-danger', '删'));
+          del.type = 'button';
+          bindMobileSafeTap(del, () =>
+            mutateSelected(
+              (d) => {
+                d.rapport.addressLadder = d.rapport.addressLadder.filter((x) => x.id !== a.id);
+              },
+              false,
+              { refreshProjection: false },
+            ),
+          );
+          top.appendChild(del);
+          item.appendChild(top);
+          if (a.when) item.appendChild(el('div', 'pa-muted', a.when));
+          addrListBox.appendChild(item);
+        }
+      }
+
+      const request = ++memoryRequest;
+      controller.getChatLiveliness().then((chatLive) => {
+        if (request !== memoryRequest || activeTab !== 'projection' || p.characterKey !== selectedCharKey) return;
+        clear(casualListBox);
+        const mems = chatLive?.casualMemories || [];
+        if (mems.length === 0) {
+          casualListBox.appendChild(el('div', 'pa-muted', '暂无随口记忆（聊天中随口提到的喜好/计划会自动收集）'));
+        } else {
+          for (const m of mems.slice().reverse().slice(0, 10)) {
+            const item = el('div', 'pa-item-card');
+            const top = el('div', 'pa-row-between');
+            top.appendChild(el('span', 'pa-muted', `已提 ${m.recalledCount || 0} 次`));
+            const del = /** @type {HTMLButtonElement} */ (el('button', 'pa-btn pa-btn-danger', '删'));
+            del.type = 'button';
+            bindMobileSafeTap(del, async () => {
+              await controller.deleteCasualMemory(m.id);
+              renderDetail();
+            });
+            top.appendChild(del);
+            item.appendChild(top);
+            item.appendChild(el('div', '', m.text));
+            casualListBox.appendChild(item);
+          }
+        }
+      }).catch(() => {});
+      return;
+    }
+    if (activeTab === 'narr5p') {
+
+      selTone.value = p.layer4_narrative.sequenceTone;
+      selTheme.value = p.layer4_narrative.themeFocus;
+      if (document.activeElement !== txtAutoReason) txtAutoReason.value = p.layer4_narrative.autobiographicalReasoning || '';
+
+      clear(scenesListBox);
+      if (p.layer4_narrative.nuclearScenes.length === 0) {
+        scenesListBox.appendChild(el('div', 'pa-muted', '暂无核场景'));
+      } else {
+        for (const sc of p.layer4_narrative.nuclearScenes) {
+          const item = el('div', 'pa-item-card');
+          const top = el('div', 'pa-row-between');
+          const typeLabel = sc.type === 'high_point' ? '高峰' : sc.type === 'low_point' ? '低谷' : '转折点';
+          top.appendChild(el('span', 'pa-badge', `[${typeLabel}] ${sc.title}`));
+          const del = /** @type {HTMLButtonElement} */ (el('button', 'pa-btn pa-btn-danger', '删'));
+          del.type = 'button';
+          bindMobileSafeTap(del, () => mutateSelected((d) => {
+            d.layer4_narrative.nuclearScenes = d.layer4_narrative.nuclearScenes.filter((x) => x.id !== sc.id);
+          }, false));
+          top.appendChild(del);
+          item.appendChild(top);
+          item.appendChild(el('div', 'pa-muted', sc.narrativeText));
+          if (sc.triggerKeywords?.length) item.appendChild(el('div','pa-muted','召回词 · ' + sc.triggerKeywords.join('、')));
+          scenesListBox.appendChild(item);
+        }
+      }
+
+      if (document.activeElement !== fMicro.inp) fMicro.inp.value = p.layer5_ecology5p.ecology.microsystem || '';
+      if (document.activeElement !== fMacro.inp) fMacro.inp.value = p.layer5_ecology5p.ecology.macrosystem || '';
+      for (const [key, field] of Object.entries(ecologyFields)) {
+        if (!isEditing(field)) field.value = p.layer5_ecology5p.ecology[key] || '';
+      }
+      if (document.activeElement !== fPresenting.inp) fPresenting.inp.value = p.layer5_ecology5p.fiveP.presenting || '';
+      if (document.activeElement !== fPredisp.inp) fPredisp.inp.value = (p.layer5_ecology5p.fiveP.predisposing || []).join(', ');
+      if (document.activeElement !== fPrecip.inp) fPrecip.inp.value = (p.layer5_ecology5p.fiveP.precipitating || []).join(', ');
+      if (document.activeElement !== fPerpet.inp) fPerpet.inp.value = (p.layer5_ecology5p.fiveP.perpetuating || []).join(', ');
+      if (document.activeElement !== fProtect.inp) fProtect.inp.value = (p.layer5_ecology5p.fiveP.protective || []).join(', ');
+
+      // 渲染微系统社会关系网络（SVG 放射图谱 + 交互卡片列表）
+      const socialList = Array.isArray(p.layer5_ecology5p?.socialNetwork) ? p.layer5_ecology5p.socialNetwork : [];
+      socialNetCountBadge.textContent = `${socialList.length} 节点`;
+      clear(socialGraphBox);
+      clear(socialListBox);
+
+      if (socialList.length === 0) {
+        socialGraphBox.appendChild(el('div', 'pa-muted', '暂无关系。比对世界书或添加一个关联人物即可生成图谱。'));
+      } else {
+        const SVG_NS = 'http://www.w3.org/2000/svg';
+        const svg = document.createElementNS(SVG_NS, 'svg');
+        svg.setAttribute('viewBox', '0 0 320 220');
+        svg.setAttribute('class', 'pa-social-svg');
+        const cx = 160;
+        const cy = 110;
+        const shown = socialList.slice(0, 8);
+        const radiusX = 112;
+        const radiusY = 76;
+
+        shown.forEach((rel, idx) => {
+          const angle = (Math.PI * 2 * idx) / shown.length - Math.PI / 2;
+          const nx = cx + Math.cos(angle) * radiusX;
+          const ny = cy + Math.sin(angle) * radiusY;
+
+          const isTense = rel.tension >= 60;
+          const isWarm = !isTense && rel.closeness >= 70;
+          const stroke = isTense
+            ? '#f43f5e'
+            : rel.relationType === 'romantic'
+              ? '#f472b6'
+              : isWarm
+                ? '#34d399'
+                : '#818cf8';
+          const line = document.createElementNS(SVG_NS, 'line');
+          line.setAttribute('x1', String(cx));
+          line.setAttribute('y1', String(cy));
+          line.setAttribute('x2', String(Math.round(nx)));
+          line.setAttribute('y2', String(Math.round(ny)));
+          line.setAttribute('stroke', stroke);
+          line.setAttribute('stroke-width', String(Math.max(1.4, (rel.closeness / 100) * 3.4)));
+          line.setAttribute('stroke-opacity', '0.82');
+          if (isTense) line.setAttribute('stroke-dasharray', '4 3');
+          svg.appendChild(line);
+
+          // 边标签（身份关系）
+          const mx = (cx + nx) / 2;
+          const my = (cy + ny) / 2;
+          if (rel.roleLabel && shown.length <= 5) {
+            const edgeLbl = document.createElementNS(SVG_NS, 'text');
+            edgeLbl.setAttribute('x', String(Math.round(mx)));
+            edgeLbl.setAttribute('y', String(Math.round(my - 3)));
+            edgeLbl.setAttribute('text-anchor', 'middle');
+            edgeLbl.setAttribute('font-size', '9');
+            edgeLbl.setAttribute('fill', '#cbd5e1');
+            edgeLbl.textContent = rel.roleLabel.slice(0, 6);
+            svg.appendChild(edgeLbl);
+          }
+
+          // 查找该关联人物是否已在当前聊天建档
+          const linkedProf = cachedChars.find(
+            (cand) => cand.characterName.toLowerCase() === rel.targetName.toLowerCase(),
+          );
+
+          const g = document.createElementNS(SVG_NS, 'g');
+          if (linkedProf) {
+            g.style.cursor = 'pointer';
+          g.setAttribute('role', 'button');
+          g.setAttribute('tabindex', '0');
+          g.setAttribute('aria-label', '打开' + rel.targetName + '的档案');
+          g.addEventListener('keydown', event => {
+            if (event.key === 'Enter' || event.key === ' ') {
+              event.preventDefault();
+              openDetailByKey(linkedProf.characterKey);
+            }
           });
+            g.addEventListener('click', () => {
+              openDetailByKey(linkedProf.characterKey);
+            });
+          }
+          const circle = document.createElementNS(SVG_NS, 'circle');
+          circle.setAttribute('cx', String(Math.round(nx)));
+          circle.setAttribute('cy', String(Math.round(ny)));
+          circle.setAttribute('r', linkedProf ? '18' : '15');
+          circle.setAttribute('fill', linkedProf ? '#205054' : '#20354c');
+          circle.setAttribute('stroke', stroke);
+          circle.setAttribute('stroke-width', linkedProf ? '2' : '1.4');
+          g.appendChild(circle);
+
+          const lbl = document.createElementNS(SVG_NS, 'text');
+          lbl.setAttribute('x', String(Math.round(nx)));
+          lbl.setAttribute('y', String(Math.round(ny + 3)));
+          lbl.setAttribute('text-anchor', 'middle');
+          lbl.setAttribute('font-size', '9.5');
+          lbl.setAttribute('font-weight', '600');
+          lbl.setAttribute('fill', '#f8fafc');
+          lbl.textContent = rel.targetName.slice(0, 4);
+          g.appendChild(lbl);
+          svg.appendChild(g);
+        });
+
+        // 中心本人节点
+        const centerCircle = document.createElementNS(SVG_NS, 'circle');
+        centerCircle.setAttribute('cx', String(cx));
+        centerCircle.setAttribute('cy', String(cy));
+        centerCircle.setAttribute('r', '23');
+        centerCircle.setAttribute('fill', '#23605d');
+        centerCircle.setAttribute('stroke', '#e0e7ff');
+        centerCircle.setAttribute('stroke-width', '2');
+        svg.appendChild(centerCircle);
+
+        const centerLbl = document.createElementNS(SVG_NS, 'text');
+        centerLbl.setAttribute('x', String(cx));
+        centerLbl.setAttribute('y', String(cy + 4));
+        centerLbl.setAttribute('text-anchor', 'middle');
+        centerLbl.setAttribute('font-size', '11');
+        centerLbl.setAttribute('font-weight', '700');
+        centerLbl.setAttribute('fill', '#ffffff');
+        centerLbl.textContent = (p.characterName || '本人').slice(0, 4);
+        svg.appendChild(centerLbl);
+
+        socialGraphBox.appendChild(svg);
+
+        // 渲染关系详情卡片列表
+        for (const rel of socialList) {
+          const card = el('div', 'pa-item-card');
+          const top = el('div', 'pa-row-between');
+          const left = el('div', 'pa-row');
+          const titleTxt = rel.roleLabel ? `${rel.targetName} · ${rel.roleLabel}` : rel.targetName;
+          left.appendChild(el('strong', '', titleTxt));
+          left.appendChild(el('span', 'pa-badge', SOCIAL_RELATION_TYPES[rel.relationType] || '其他'));
+          top.appendChild(left);
+
+          const right = el('div', 'pa-row');
+          const linkedProf = cachedChars.find(
+            (cand) => cand.characterName.toLowerCase() === rel.targetName.toLowerCase(),
+          );
+          if (linkedProf) {
+            const btnJump = /** @type {HTMLButtonElement} */ (el('button', 'pa-btn pa-btn-primary', '查看 →'));
+            btnJump.type = 'button';
+            bindMobileSafeTap(btnJump, () => openDetailByKey(linkedProf.characterKey));
+            right.appendChild(btnJump);
+          }
+          const del = /** @type {HTMLButtonElement} */ (el('button', 'pa-btn pa-btn-danger', '删'));
+          del.type = 'button';
+          bindMobileSafeTap(del, () =>
+            mutateSelected((d) => {
+              d.layer5_ecology5p.socialNetwork = (d.layer5_ecology5p.socialNetwork || []).filter(
+                (x) => x.targetName.toLowerCase() !== rel.targetName.toLowerCase(),
+              );
+            }, false),
+          );
+          right.appendChild(del);
+          top.appendChild(right);
+          card.appendChild(top);
+
+          const pwrText =
+            rel.powerBalance <= -35
+              ? '对方强势'
+              : rel.powerBalance >= 35
+                ? '我方主导'
+                : '权力均衡';
+          card.appendChild(
+            el(
+              'div',
+              'pa-muted',
+              `亲近 ${Math.round(rel.closeness)} · 张力 ${Math.round(rel.tension)} · ${pwrText}`,
+            ),
+          );
+          if (rel.attitude) {
+            card.appendChild(el('div', 'pa-muted', `态度：${rel.attitude}`));
+          }
+          socialListBox.appendChild(card);
         }
-        const circle = document.createElementNS(SVG_NS, 'circle');
-        circle.setAttribute('cx', String(Math.round(nx)));
-        circle.setAttribute('cy', String(Math.round(ny)));
-        circle.setAttribute('r', linkedProf ? '18' : '15');
-        circle.setAttribute('fill', linkedProf ? 'rgba(99, 102, 241, 0.35)' : 'rgba(30, 41, 59, 0.92)');
-        circle.setAttribute('stroke', stroke);
-        circle.setAttribute('stroke-width', linkedProf ? '2' : '1.4');
-        g.appendChild(circle);
-
-        const lbl = document.createElementNS(SVG_NS, 'text');
-        lbl.setAttribute('x', String(Math.round(nx)));
-        lbl.setAttribute('y', String(Math.round(ny + 3)));
-        lbl.setAttribute('text-anchor', 'middle');
-        lbl.setAttribute('font-size', '9.5');
-        lbl.setAttribute('font-weight', '600');
-        lbl.setAttribute('fill', '#f8fafc');
-        lbl.textContent = rel.targetName.slice(0, 4);
-        g.appendChild(lbl);
-        svg.appendChild(g);
-      });
-
-      // 中心本人节点
-      const centerCircle = document.createElementNS(SVG_NS, 'circle');
-      centerCircle.setAttribute('cx', String(cx));
-      centerCircle.setAttribute('cy', String(cy));
-      centerCircle.setAttribute('r', '23');
-      centerCircle.setAttribute('fill', '#4f46e5');
-      centerCircle.setAttribute('stroke', '#e0e7ff');
-      centerCircle.setAttribute('stroke-width', '2');
-      svg.appendChild(centerCircle);
-
-      const centerLbl = document.createElementNS(SVG_NS, 'text');
-      centerLbl.setAttribute('x', String(cx));
-      centerLbl.setAttribute('y', String(cy + 4));
-      centerLbl.setAttribute('text-anchor', 'middle');
-      centerLbl.setAttribute('font-size', '11');
-      centerLbl.setAttribute('font-weight', '700');
-      centerLbl.setAttribute('fill', '#ffffff');
-      centerLbl.textContent = (p.characterName || '本人').slice(0, 4);
-      svg.appendChild(centerLbl);
-
-      socialGraphBox.appendChild(svg);
-
-      // 渲染关系详情卡片列表
-      for (const rel of socialList) {
-        const card = el('div', 'pa-item-card');
-        const top = el('div', 'pa-row-between');
-        const left = el('div', 'pa-row');
-        const titleTxt = rel.roleLabel ? `${rel.targetName} · ${rel.roleLabel}` : rel.targetName;
-        left.appendChild(el('strong', '', titleTxt));
-        left.appendChild(el('span', 'pa-badge', SOCIAL_RELATION_TYPES[rel.relationType] || '其他'));
-        top.appendChild(left);
-
-        const right = el('div', 'pa-row');
-        const linkedProf = cachedChars.find(
-          (cand) => cand.characterName.toLowerCase() === rel.targetName.toLowerCase(),
-        );
-        if (linkedProf) {
-          const btnJump = /** @type {HTMLButtonElement} */ (el('button', 'pa-btn pa-btn-primary', '查看 →'));
-          btnJump.type = 'button';
-          btnJump.style.minHeight = '26px';
-          btnJump.style.padding = '2px 8px';
-          btnJump.style.fontSize = '11px';
-          bindMobileSafeTap(btnJump, () => openDetailByKey(linkedProf.characterKey));
-          right.appendChild(btnJump);
-        }
-        const del = /** @type {HTMLButtonElement} */ (el('button', 'pa-btn pa-btn-danger', '删'));
-        del.type = 'button';
-        del.style.minHeight = '26px';
-        del.style.padding = '2px 8px';
-        del.style.fontSize = '11px';
-        bindMobileSafeTap(del, () =>
-          mutateSelected((d) => {
-            d.layer5_ecology5p.socialNetwork = (d.layer5_ecology5p.socialNetwork || []).filter(
-              (x) => x.targetName.toLowerCase() !== rel.targetName.toLowerCase(),
-            );
-          }, false),
-        );
-        right.appendChild(del);
-        top.appendChild(right);
-        card.appendChild(top);
-
-        const pwrText =
-          rel.powerBalance <= -35
-            ? '对方强势'
-            : rel.powerBalance >= 35
-              ? '我方主导'
-              : '权力均衡';
-        card.appendChild(
-          el(
-            'div',
-            'pa-muted',
-            `亲近 ${Math.round(rel.closeness)} · 张力 ${Math.round(rel.tension)} · ${pwrText}`,
-          ),
-        );
-        if (rel.attitude) {
-          card.appendChild(el('div', 'pa-muted', `态度：${rel.attitude}`));
-        }
-        socialListBox.appendChild(card);
       }
+      return;
     }
+    if (activeTab !== 'lots') return;
+    p.lots.discrepancies = recomputeLotsDiscrepancies(p.lots.records);
 
     clear(discListBox);
     const discs = p.lots.discrepancies || [];
@@ -2381,7 +2587,7 @@ export function mountFloatingModal(controller) {
     } else {
       for (const d of discs) {
         const item = el('div', 'pa-item-card');
-        const deltaStr = d.deltaSO === null ? 'null' : `${d.deltaSO > 0 ? '+' : ''}${fmtScore(d.deltaSO)}`;
+    const deltaStr = d.deltaSO === null ? '待配对' : (d.deltaSO > 0 ? '+' : '') + fmtScore(d.deltaSO);
         const isBig = d.deltaSO !== null && Math.abs(d.deltaSO) >= 20;
         item.appendChild(el('span', `pa-badge ${isBig ? 'pa-badge-alert' : 'pa-badge-ok'}`, `${d.construct} · S−O = ${deltaStr}`));
         if (d.maskNote) item.appendChild(el('div', 'pa-muted', d.maskNote));
@@ -2398,6 +2604,12 @@ export function mountFloatingModal(controller) {
         const item = el('div', 'pa-item-card');
         item.appendChild(el('div', 'pa-muted', `[${r.source}] ${r.construct}${r.score !== null ? ` (${fmtScore(r.score)})` : ''}`));
         if (r.text) item.appendChild(el('div', '', r.text));
+        const remove = el('button','pa-btn pa-btn-danger','移除证据');
+        remove.type = 'button';
+        bindMobileSafeTap(remove, () => mutateSelected(d => {
+          d.lots.records = d.lots.records.filter(x => x.id !== r.id);
+        }, false, { refreshProjection: false }));
+        item.append(remove);
         lotsListBox.appendChild(item);
       }
     }
@@ -2421,8 +2633,12 @@ export function mountFloatingModal(controller) {
       const item = el('div', 'list-group-item flex-container flexGap5 pa-wand-entry');
       item.style.cursor = 'pointer';
       item.style.touchAction = 'manipulation';
-      item.appendChild(el('span', '', '📱'));
-      item.appendChild(el('span', '', 'PsycheAtlas 心象小手机'));
+      item.append(icon('atlas'), el('span', '', '心象图谱'));
+      item.tabIndex = 0;
+      item.setAttribute('role', 'button');
+      item.addEventListener('keydown', event => {
+        if (event.key === 'Enter' || event.key === ' ') { event.preventDefault(); item.click(); }
+      });
       bindMobileSafeTap(item, () => {
         if (typeof externalOpenPhoneFn === 'function') externalOpenPhoneFn();
       });
@@ -2433,6 +2649,7 @@ export function mountFloatingModal(controller) {
 
   const refreshPhone = async () => {
     ensureWandEntry();
+    const id = ++refreshId;
     const snap = controller.getRuntimeSnapshot();
     const settings = normalizeSettings(snap.settings);
 
@@ -2440,6 +2657,20 @@ export function mountFloatingModal(controller) {
     fabOrb.classList.toggle('pa-active', isOpen);
 
     const allChars = await controller.getAllCharacters();
+    if (id !== refreshId || snap.chatKey !== controller.getRuntimeSnapshot().chatKey) return;
+    if (rosterChat !== snap.chatKey) {
+      flushChanges();
+      rosterChat = snap.chatKey;
+      selectedCharKey = null;
+      draftProfile = null;
+      search.value = '';
+      addFormCard.classList.add('pa-hidden');
+      enrollInput.value = '';
+      worldStatusBanner.classList.add('pa-hidden');
+      worldCompileBanner.className = 'pa-status-banner';
+      worldCompileBanner.textContent = '当前聊天可使用 72 条内置互动。';
+      if (currentView !== 'settings') setView('home');
+    }
     cachedChars = Array.isArray(allChars) ? allChars : [];
     if (allChars.length > 0) {
       fabBadge.textContent = String(allChars.length);
@@ -2448,105 +2679,71 @@ export function mountFloatingModal(controller) {
       fabBadge.classList.add('pa-hidden');
     }
 
-    clockEl.textContent = formatClockNow();
     pillDot.classList.toggle('pa-phone-dot-off', settings.enabled === false);
-    pillLabel.textContent = settings.enabled !== false ? '心象已激活' : '已暂停';
-
-    const chatLabel = snap.chatIdentity?.hasActiveChat
-      ? `💬 当前聊天已自动隔离（${allChars.length}人）`
-      : '💬 等待进入聊天会话';
-    chatScopePill.textContent = chatLabel;
-
+    pillLabel.textContent = settings.enabled ? '运行中' : '已暂停';
+    chatName.textContent = snap.chatIdentity?.rawChatId || '等待打开聊天';
+    chatName.title = chatName.textContent;
+    chatScopePill.textContent = '人物名录 · ' + allChars.length;
+    desk.classList.toggle('pa-has-people', Boolean(allChars.length));
+    homeActionRow.classList.toggle('pa-empty-actions', !allChars.length);
+    btnPurgeNonPerson.classList.toggle('pa-hidden', !allChars.length);
+    sideFoot.classList.toggle('pa-hidden', !allChars.length);
     if (!isOpen) return;
+    if (currentView === 'settings') {
 
-    swEnabled.chk.checked = settings.enabled !== false;
-    swAutoEval.chk.checked = settings.autoEvaluateOnMessage !== false;
-    swAutoEnroll.chk.checked = settings.autoEnrollOnChat !== false;
-    swShowHud.chk.checked = settings.showFloatingHud !== false;
-    swLiveEnabled.chk.checked = settings.liveliness?.enabled !== false;
-    swIntimacyEnabled.chk.checked = settings.liveliness?.intimacyInteractionEnabled !== false;
-    selWorldTag.value = settings.liveliness?.worldTagOverride || 'auto';
-    selExprMode.value = settings.liveliness?.expressionMode === 'im' ? 'im' : 'narrative';
-    controller.getChatLiveliness().then((cl) => {
-      const cnt = Array.isArray(cl?.worldPrimitives) ? cl.worldPrimitives.length : 0;
-      if (cnt > 0 && !btnCompileWorldInSettings.disabled) {
-        worldCompileBanner.className = 'pa-status-banner pa-status-ok';
-        worldCompileBanner.textContent = `当前聊天已编译 ${cnt} 条世界观专属变体（${cl.worldPrimitivesMeta?.worldTag || 'universal'}），全角色共享 + 72 条通用原语兜底`;
+      swEnabled.chk.checked = settings.enabled !== false;
+      swAutoEval.chk.checked = settings.autoEvaluateOnMessage !== false;
+      swAutoEnroll.chk.checked = settings.autoEnrollOnChat !== false;
+      swShowHud.chk.checked = settings.showFloatingHud !== false;
+      swLiveEnabled.chk.checked = settings.liveliness?.enabled !== false;
+      swIntimacyEnabled.chk.checked = settings.liveliness?.intimacyInteractionEnabled !== false;
+      selWorldTag.value = settings.liveliness?.worldTagOverride || 'auto';
+      selExprMode.value = settings.liveliness?.expressionMode === 'im' ? 'im' : 'narrative';
+      controller.getChatLiveliness().then((cl) => {
+        if (id !== refreshId) return;
+        const cnt = Array.isArray(cl?.worldPrimitives) ? cl.worldPrimitives.length : 0;
+        if (cnt > 0 && !btnCompileWorldInSettings.disabled) {
+          worldCompileBanner.className = 'pa-status-banner pa-status-ok';
+          worldCompileBanner.textContent = `当前聊天已编译 ${cnt} 条世界观专属变体（${cl.worldPrimitivesMeta?.worldTag || 'universal'}），全角色共享 + 72 条通用原语兜底`;
+        }
+      }).catch(() => {});
+      selTimeSource.value = settings.liveliness?.timeSource === 'real' ? 'real' : 'off';
+      selThoughtMode.value = settings.liveliness?.innerThoughtMode === 'model_tag' ? 'model_tag' : 'external';
+      if (document.activeElement !== fImpulseRate.inp) fImpulseRate.inp.value = String(settings.liveliness?.impulseBaseRate ?? 0.15);
+      if (document.activeElement !== fImpulseCooldown.inp) fImpulseCooldown.inp.value = String(settings.liveliness?.impulseCooldownTurns ?? 3);
+      if (!isEditing(fBudget.inp)) fBudget.inp.value = String(settings.maxPromptChars);
+      if (!apiDirty) {
+        if (!isEditing(fBaseUrl.inp)) fBaseUrl.inp.value = settings.api.baseUrl || '';
+        if (!isEditing(fApiKey.inp)) fApiKey.inp.value = settings.api.apiKey || '';
+        if (!isEditing(fModelName.inp)) fModelName.inp.value = settings.api.model || '';
       }
-    }).catch(() => {});
-    selTimeSource.value = settings.liveliness?.timeSource === 'real' ? 'real' : 'off';
-    selThoughtMode.value = settings.liveliness?.innerThoughtMode === 'model_tag' ? 'model_tag' : 'external';
-    if (document.activeElement !== fImpulseRate.inp) fImpulseRate.inp.value = String(settings.liveliness?.impulseBaseRate ?? 0.15);
-    if (document.activeElement !== fImpulseCooldown.inp) fImpulseCooldown.inp.value = String(settings.liveliness?.impulseCooldownTurns ?? 3);
-    if (document.activeElement !== fBaseUrl.inp) fBaseUrl.inp.value = settings.api.baseUrl || '';
-    if (document.activeElement !== fApiKey.inp) fApiKey.inp.value = settings.api.apiKey || '';
-    if (document.activeElement !== fModelName.inp) fModelName.inp.value = settings.api.model || '';
-
-    if (allChars.length === 0) {
-      emptyPhoneBox.classList.remove('pa-hidden');
-      rosterListBox.classList.add('pa-hidden');
-      clear(rosterListBox);
-      if (currentView === 'detail') {
-        selectedCharKey = null;
-        draftProfile = null;
-        setView('home');
-      }
-      return;
     }
-
-    emptyPhoneBox.classList.add('pa-hidden');
-    rosterListBox.classList.remove('pa-hidden');
-
-    clear(rosterListBox);
-    for (const c of allChars) {
-      const isCur = snap.activeCharacterKey === c.characterKey;
-      const tile = el('div', 'pa-char-tile');
-      const avatarChar = (c.characterName || '人').slice(0, 1);
-      tile.appendChild(el('div', 'pa-char-avatar', avatarChar));
-
-      const info = el('div', 'pa-char-info');
-      const nameRow = el('div', 'pa-char-name', c.characterName);
-      if (isCur) nameRow.appendChild(el('span', 'pa-badge pa-badge-ok', '活跃'));
-      if (c.manualLocks?.characterLocked) nameRow.appendChild(el('span', 'pa-badge pa-badge-warn', '🔒'));
-      info.appendChild(nameRow);
-      info.appendChild(
-        el(
-          'div',
-          'pa-muted',
-          `H${Math.round(c.layer2_traits.hexaco.honestyHumility)} E${Math.round(c.layer2_traits.hexaco.emotionality)} X${Math.round(c.layer2_traits.hexaco.extraversion)} · 张力 ${fmtScore(c.layer3_adaptations.state.tension)}`,
-        ),
-      );
-      tile.appendChild(info);
-      tile.appendChild(el('span', 'pa-char-arrow', '›'));
-
-      bindMobileSafeTap(tile, () => {
-        selectedCharKey = c.characterKey;
-        draftProfile = normalizeCharacterProfile(c);
-        setView('detail');
-        renderDetail();
-      });
-      rosterListBox.appendChild(tile);
-    }
-
     if (currentView === 'detail') {
-      const found = allChars.find((c) => c.characterKey === selectedCharKey);
+      const found = allChars.find(c => c.characterKey === selectedCharKey);
       if (!found) {
         selectedCharKey = null;
         draftProfile = null;
         setView('home');
-      } else {
+      } else if (!pending && !saving) {
         draftProfile = normalizeCharacterProfile(found);
         renderDetail();
       }
     }
+    if (currentView === 'home' && wide.matches && allChars.length) {
+      const first = allChars.find(c => c.characterKey === snap.activeCharacterKey) || allChars[0];
+      openDetailByKey(first.characterKey);
+    } else {
+      renderRoster();
+    }
   };
+  wide.addEventListener?.('change', () => {
+    if (isOpen) refreshPhone();
+  });
 
   // ==================== 参照 st-yuzi-phone 的悬浮图标 Pointer Events 拖拽/点击 ====================
   const togglePhoneOpen = () => {
     if (isOpen) {
-      isOpen = false;
-      setModalOpen(false);
-      fabOrb.classList.remove('pa-active');
+    dismiss();
     } else {
       openToHome();
     }
@@ -2635,9 +2832,10 @@ export function mountFloatingModal(controller) {
     togglePhoneOpen();
   });
 
-  // ==================== 小手机导航与交互事件 ====================
+  // ==================== 面板导航与交互事件 ====================
   const openToHome = async () => {
     isOpen = true;
+    search.value = '';
     selectedCharKey = null;
     draftProfile = null;
     addFormCard.classList.add('pa-hidden');
@@ -2652,50 +2850,60 @@ export function mountFloatingModal(controller) {
     globalThis.__PSYCHE_ATLAS_OPEN_PHONE__ = openToHome;
   }
 
-  bindMobileSafeTap(btnClosePhone, () => {
-    isOpen = false;
-    setModalOpen(false);
-    fabOrb.classList.remove('pa-active');
-  });
+  bindMobileSafeTap(btnClosePhone, dismiss);
   bindMobileSafeTap(btnNavBack, () => {
     selectedCharKey = null;
     draftProfile = null;
     setView('home');
     refreshPhone();
   });
-  bindMobileSafeTap(homeBarWrap, () => {
-    if (currentView !== 'home') {
-      selectedCharKey = null;
-      draftProfile = null;
-      setView('home');
-      refreshPhone();
-    }
-  });
   bindMobileSafeTap(btnNavSettings, () => {
+    flushChanges();
     setView('settings');
+    renderRoster();
     refreshPhone();
   });
 
   const openAddForm = () => {
-    addFormCard.classList.toggle('pa-hidden');
+    if (!checkRoster()) return;
+    if (!wide.matches && currentView !== 'home') setView('home');
+    if (!addFormCard.classList.toggle('pa-hidden')) enrollInput.focus();
+  };
+  enrollInput.addEventListener('keydown', event => {
+    if (event.key === 'Enter' && !event.isComposing) btnConfirmEnroll.click();
+  });
+  const checkRoster = () => {
+    if (!controller.getRuntimeSnapshot().chatIdentity.hasActiveChat) {
+      showToast('请先在酒馆中打开一个聊天', 'err');
+      return false;
+    }
+    return true;
   };
   bindMobileSafeTap(btnNavAdd, openAddForm);
   bindMobileSafeTap(btnEmptyManualAdd, openAddForm);
   bindMobileSafeTap(btnCancelEnroll, () => addFormCard.classList.add('pa-hidden'));
   bindMobileSafeTap(btnConfirmEnroll, async () => {
+    if (!checkRoster()) return;
     const name = enrollInput.value.trim();
     if (!name) {
       showToast('请输入要添加的人物名称', 'err');
       return;
     }
+    if (cachedChars.some(c => c.characterName.toLowerCase() === name.toLowerCase())) {
+      showToast('该人物已在名录中', 'err');
+      return;
+    }
+    const chat = rosterChat;
     btnConfirmEnroll.disabled = true;
     try {
-      await controller.ensureCharacterProfile(name, name, { readWorldInfo: Boolean(chkEnrollLore.checked) });
+      const saved = await controller.ensureCharacterProfile(name, name, { readWorldInfo: Boolean(chkEnrollLore.checked) });
+      if (rosterChat !== chat) return;
+      search.value = '';
       enrollInput.value = '';
       addFormCard.classList.add('pa-hidden');
-      setView('home');
-      showToast(`已添加「${name}」到当前聊天`, 'ok');
+      showToast(chkEnrollLore.checked ? controller.getRuntimeSnapshot().statusMessage : '已添加 ' + name, 'ok');
       await refreshPhone();
+      if (saved && isOpen) openDetailByKey(saved.characterKey);
     } catch (err) {
       showToast(`添加失败：${err instanceof Error ? err.message : String(err)}`, 'err');
     } finally {
@@ -2704,11 +2912,12 @@ export function mountFloatingModal(controller) {
   });
 
   const runDialogueScan = async (btn) => {
+    if (!checkRoster()) return;
     btn.disabled = true;
     const orig = btn.textContent;
-    btn.textContent = '⏳ 正在扫描对话…';
+    btn.textContent = '正在扫描对话…';
     try {
-      const res = await controller.runPostTurnEvaluation();
+    const res = await controller.runPostTurnEvaluation({ scanOnly: true });
       showToast(res?.message || '扫描完成', res?.ok ? 'ok' : 'err');
       await refreshPhone();
     } catch (err) {
@@ -2721,6 +2930,7 @@ export function mountFloatingModal(controller) {
   bindMobileSafeTap(btnScanDialogue, () => runDialogueScan(btnScanDialogue));
   bindMobileSafeTap(btnEmptyScan, () => runDialogueScan(btnEmptyScan));
   bindMobileSafeTap(btnPurgeNonPerson, async () => {
+    if (!confirm('清理会删除当前聊天中疑似非人名的档案，特殊姓名也可能被误判。建议先备份。继续清理？')) return;
     btnPurgeNonPerson.disabled = true;
     try {
       const res = await controller.purgeNonPersonProfiles();
@@ -2735,6 +2945,7 @@ export function mountFloatingModal(controller) {
 
   bindMobileSafeTap(btnNavDelete, async () => {
     if (!selectedCharKey) return;
+    if (!confirm('确定从当前聊天删除「' + draftProfile.characterName + '」的档案？')) return;
     await controller.deleteCharacterProfile(selectedCharKey);
     selectedCharKey = null;
     draftProfile = null;
@@ -2752,7 +2963,7 @@ export function mountFloatingModal(controller) {
   bindMobileSafeTap(btnInjectNow, async () => {
     if (!selectedCharKey) return;
     await controller.applyManualInjectionNow(selectedCharKey);
-    showToast('已立即写入下一句心理指令', 'ok');
+    reportInjection();
     await refreshPhone();
   });
   bindMobileSafeTap(btnUnlockAll, async () => {

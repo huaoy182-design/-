@@ -6,7 +6,7 @@ import { computeTraitBiases, evaluateTemperamentResponse, strongestCueIntensity 
 import { evaluateFivePContext, matchCueStrength, recallNarrativeAnchor, summarizeLotsEvidence } from './narrativeLots.js';
 import { evolveAutonomousLongTermAffect } from './affectSyncEngine.js';
 
-export function evaluateCapsRules(profile, cues, currentTurn) {
+export function evaluateCapsRules(profile, cues, currentTurn, summary = '') {
   const { state, schemas = [], capsRules = [] } = profile.layer3_adaptations;
   const frustration = Math.max(...Object.keys(SDT_SPECS).filter((key) => key.endsWith('Frust')).map(
     (key) => clamp(state?.sdt?.[key], 5, 95, 15),
@@ -16,7 +16,10 @@ export function evaluateCapsRules(profile, cues, currentTurn) {
   const turn = Math.floor(clamp(currentTurn, 0, 1000000, 0));
   const triggeredRules = [];
   const updatedRules = capsRules.map((rule) => {
-    const match = matchCueStrength(cues, [...(rule.cueTags ?? []), rule.ifCueText]);
+    const match = Math.max(
+      matchCueStrength(cues, [...(rule.cueTags ?? []), rule.ifCueText]),
+      matchCueStrength([], [rule.ifCueText], summary),
+    );
     const score = round1(clamp(match * (0.7 * clamp(rule.weight, 0, 100, 60) / 100 + 0.3 * drive) * 100, 0, 100));
     const on = clamp(rule.threshold, 10, 95, 60);
     const off = Math.max(20, on - 15);
@@ -211,26 +214,18 @@ export function stepPsycheTurn(profile, event = {}, options = {}) {
 
   const curRapport = normalizeRapport(profile.rapport);
   const rapDrift = event?.rapportDelta && typeof event.rapportDelta === 'object' ? event.rapportDelta : {};
-  const intimacyDelta = clamp(
-    (rep * 1.4 + autSup * 0.6 - rej * 1.6 - intr * 1.0) + clamp(rapDrift.intimacyDelta, -2, 2, 0),
-    -2,
-    2,
-    0,
-  );
   const playDelta = clamp(
     (autSup * 4.5 + rep * 3.0 - rej * 5.0 - intr * 4.0) + clamp(rapDrift.playfulnessDelta, -8, 8, 0),
     -8,
     8,
     0,
   );
-  const depDelta = clamp(
-    (rep * 1.3 - rej * 1.2 - intr * 0.8) + clamp(rapDrift.dependenceDelta, -2, 2, 0),
-    -2,
-    2,
-    0,
-  );
-  // 长期情感双轨演化：仅对未与角色卡同步（autonomous）的维度做慢速自主更新，并同步到 rapport 视图
-  const nextLongTerm = evolveAutonomousLongTermAffect(profile, cues, event?.longTermDelta || null, locks);
+  // Rapport and long-term affect share two axes. Prefer explicit long-term updates
+  // and accept older evaluators that only return rapportDelta, without double-counting.
+  const driftLong = { ...event?.longTermDelta };
+  if (driftLong.affectionDelta == null) driftLong.affectionDelta = rapDrift.intimacyDelta;
+  if (driftLong.dependenceDelta == null) driftLong.dependenceDelta = rapDrift.dependenceDelta;
+  const nextLongTerm = evolveAutonomousLongTermAffect(profile, cues, driftLong, locks);
 
   const nextRapport = {
     ...curRapport,
@@ -251,7 +246,7 @@ export function stepPsycheTurn(profile, event = {}, options = {}) {
     longTermAffect: nextLongTerm,
     layer3_adaptations: { ...adaptations, state: nextState, attachment: nextAttachment, ipc: nextIpc, schemas },
   };
-  const capsReport = evaluateCapsRules(stagedProfile, cues, currentTurn);
+  const capsReport = evaluateCapsRules(stagedProfile, cues, currentTurn, event.summary);
   const narrativeAnchor = recallNarrativeAnchor(profile, cues, event.summary);
   const now = Math.floor(clamp(options.now, 1, Number.MAX_SAFE_INTEGER, profile.meta.updatedAt + 1));
   const source = options.source === 'ai' || manual ? options.source : 'local';
