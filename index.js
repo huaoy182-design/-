@@ -1,3 +1,4 @@
+import { rememberTurn, pickFollowUp } from './core/conversationMemory.js';
 /**
  * @fileoverview PsycheAtlas（心象图谱）SillyTavern 主控编排器。
  *
@@ -20,14 +21,13 @@ import { stepPsycheTurn } from './core/adaptationEngine.js';
 import { recomputeLotsDiscrepancies } from './core/narrativeLots.js';
 import { buildDirectorPrompt, synthesizeLiveProjection } from './core/directorBuilder.js';
 import {
-  appendCasualMemory,
   buildLivelinessTurnPlan,
   deriveMoodTag,
   extractInnerThoughtTag,
   selectAddressTerm,
   synthesizeDailyLifeSlice,
 } from './core/livelinessEngine.js';
-import { affectCandidates, syncLongTermAffectFromSources } from './core/affectSyncEngine.js';
+import { affectCandidates, syncLongTermAffectFromSources, narrativeChange, applyStoryChange } from './core/affectSyncEngine.js';
 import { detectSceneContext, WORLD_TAG_LABELS } from './core/intimacyPrimitives.js';
 import {
   applyFiveLayerBootstrap,
@@ -45,7 +45,6 @@ import {
   detectPresentCharacters,
   discoverLocalNewCharacters,
   estimateLocalTurnEvent,
-  extractLocalCasualMemory,
   extractLocalFiveLayerBootstrap,
   mergeSocialNetworkUpdates,
   extractStoryProse,
@@ -78,6 +77,7 @@ import {
   bindSTEvents,
   findWorldInfoForCharacter,
   getActiveCharacterIdentity,
+  getSTContext,
   getCurrentChatIdentity,
   getCurrentChatKey,
   getRecentMessages,
@@ -92,7 +92,40 @@ import {
 import { forceOpenAndResetModal, mountFloatingModal, resetFloatingOrbPosition } from './ui/floatingModal.js';
 import { mountSettingsDrawer } from './ui/settingsDrawer.js';
 
-const UI_VERSION = '2.3.0';
+const UI_VERSION = '2.4.0';
+
+const playerName = () => getSTContext()?.name1 || '';
+function blockKey(value) {
+  return cleanExtractedCharacterName(String(value || '').normalize('NFKC')).toLowerCase().replace(/\s+/g,'');
+}
+function blocked(value, settings = runtime.settings) {
+  const names = typeof value === 'string' ? [value] :
+    [value?.characterName, value?.name, ...(value?.aliases || [])];
+  return settings.blockedNames.some(b => names.some(n => n && blockKey(n) === blockKey(b)));
+}
+
+function allowedEntries(entries) {
+  return entries.filter(e => ![e.comment,...(e.keys || []),...(e.keysecondary || [])].some(k=>k && blocked(k)));
+}
+
+function memoryInput(messages, actors, summary = '') {
+  const last = messages.at(-1);
+  const user = messages.slice(-2).reverse().find(m => m.role === 'user');
+  const text = user ? extractStoryProse(user.content) : '';
+  const addressed = actors.filter(p => text.includes(p.characterName));
+  return { text, summary, story: last?.role === 'assistant' ? extractStoryProse(last.content) : '',
+    owners: (addressed.length ? addressed : actors).map(p => p.characterKey),
+    sourceId: user ? 'u' + (user.messageIndex ?? '') + makeTurnEventId(user) : '' };
+}
+
+async function storeMemory(chatKey, input) {
+  const cur = await getChatLiveliness(chatKey);
+  const next = rememberTurn(cur, input);
+  if (JSON.stringify(next) !== JSON.stringify(cur)) {
+    await saveChatLiveliness(chatKey, next);
+    notifyListeners();
+  }
+}
 
 function makeTurnEventId(lastMsg) {
   const raw = String(lastMsg?.content || '');
@@ -104,7 +137,8 @@ function makeTurnEventId(lastMsg) {
   }
   const hex = (hash >>> 0).toString(16);
   const ts = typeof lastMsg?.timestamp === 'number' && lastMsg.timestamp > 0 ? lastMsg.timestamp : 0;
-  return `evt_${prose.length}_${hex}${ts ? `_${ts}` : ''}`;
+  const suffix = ts || (lastMsg?.messageIndex != null ? 'i' + lastMsg.messageIndex : '');
+  return `evt_${prose.length}_${hex}${suffix ? `_${suffix}` : ''}`;
 }
 
 const runtime = {
@@ -272,12 +306,12 @@ function isCandidateEvidencedInDialogue(cand, messages) {
  * - 通道 2：第1层气质 + 第2层HEXACO + 第3层适应机制 + LOTS 证据
  */
 async function runSplitAIBootstrap(settings, characterName, primaryLore, relatedLore) {
-  const bootTimeout = Math.max(Number(settings.api.timeoutMs) || 20000, 45000);
+  const bootTimeout = settings.api.timeoutMs;
   const p1Msgs = buildBootstrapCoreNarrativePrompt(characterName, primaryLore, relatedLore);
   const p2Msgs = buildBootstrapPsychMetricsPrompt(characterName, primaryLore);
 
   const [r1, r2] = await Promise.all([
-    callAtlasLLM(settings, p1Msgs, { timeoutMs: bootTimeout, maxTokens: 2800, useJsonMode: false }),
+    callAtlasLLM(settings, p1Msgs, { timeoutMs: bootTimeout, maxTokens: 4200, useJsonMode: false }),
     primaryLore
       ? callAtlasLLM(settings, p2Msgs, { timeoutMs: bootTimeout, maxTokens: 2600, useJsonMode: false })
       : Promise.resolve({ ok: false, content: '', error: '' }),
@@ -360,7 +394,7 @@ function staleTarget() {
  * 纯世界书比对：为指定人物完善五层现代心理学画像（绝不读取酒馆角色卡正文）。
  * @param {string | null} [characterKeyOverride]
  * @param {boolean} [force=false]
- * @param {{ aliases?: string[], dialogueExcerpt?: string, chatKey?: string }} [extraContext={}]
+ * @param {{ aliases?: string[], dialogueExcerpt?: string, chatKey?: string, automatic?: boolean }} [extraContext={}]
  */
 export async function bootstrapCharacter(characterKeyOverride = null, force = false, extraContext = {}) {
   const chatKey = extraContext?.chatKey || getCurrentChatKey();
@@ -373,6 +407,7 @@ export async function bootstrapCharacter(characterKeyOverride = null, force = fa
     const settings = await ensureSettings();
     const profile = await readLiveTarget(targetKey, chatKey);
     if (!profile) return staleTarget();
+    if (extraContext.automatic && blocked(profile)) return staleTarget();
 
     if (profile.manualLocks?.characterLocked) {
       return { ok: false, skipped: true, message: '人物已锁定，请先解除整人锁再比对世界书', profile };
@@ -384,6 +419,7 @@ export async function bootstrapCharacter(characterKeyOverride = null, force = fa
     const lore = await readCharacterLoreText({
       characterKey: targetKey,
       characterName: profile.characterName,
+      filterEntries: extraContext.automatic ? allowedEntries : undefined,
       aliases: Array.isArray(extraContext?.aliases) ? extraContext.aliases : [],
     });
     const excerpt =
@@ -394,7 +430,7 @@ export async function bootstrapCharacter(characterKeyOverride = null, force = fa
     const primaryLore = [lore?.primaryText || '', excerpt].filter(Boolean).join('\n\n').slice(0, 7500);
     const relatedLore = (lore?.relatedText || '').slice(0, 2200);
 
-    if (chatKey !== getCurrentChatKey()) return staleTarget();
+    if (chatKey !== getCurrentChatKey() || (extraContext.automatic && blocked(profile))) return staleTarget();
     if (!primaryLore && !relatedLore) {
       const savedPlain = await readLiveTarget(targetKey, chatKey, profile);
       if (!savedPlain) return staleTarget();
@@ -451,7 +487,8 @@ export async function bootstrapCharacter(characterKeyOverride = null, force = fa
     if (latestProfile.manualLocks?.characterLocked) {
       return { ok: false, skipped: true, message: '人物已锁定，未覆盖档案', profile: latestProfile };
     }
-    const merged = payload ? applyFiveLayerBootstrap(latestProfile, payload, { now: nowMs, source }) : latestProfile;
+    if (extraContext.automatic && blocked(latestProfile)) return staleTarget();
+    const merged = payload ? applyFiveLayerBootstrap(latestProfile, payload, { now: nowMs, source, lore: primaryLore, player: playerName() }) : latestProfile;
     if (!merged.liveProjection?.manualOverride) {
       const proj = synthesizeLiveProjection(merged);
       merged.liveProjection = {
@@ -481,7 +518,7 @@ export async function bootstrapCharacter(characterKeyOverride = null, force = fa
       source === 'ai'
         ? `AI双通道填表成功 · 关系网 ${socialCount} 人${aiError ? `（部分降级：${aiError}）` : ''}`
         : `本地降级（${aiError}）· 关系网 ${socialCount} 人`;
-    runtime.statusMessage = `已为「${saved.characterName}」完成五层建档（${bookInfo} · ${modeInfo}）`;
+    runtime.statusMessage = `已为「${saved.characterName}」完成五层建档（${bookInfo} · ${modeInfo} · ${saved.rapport.addressLadder.length} 个候选称呼）`;
     notifyListeners();
 
     // 首次建档时，若当前聊天尚未编译过世界观互动库且已配置主力 API，在后台顺手编译一次（整张角色卡/聊天仅编译一次，所有人物共享）
@@ -530,7 +567,7 @@ export async function compileChatWorldPrimitives(options = {}) {
   let loreText = typeof options?.loreTextOverride === 'string' ? options.loreTextOverride : '';
   if (!loreText) {
     try {
-      const entries = await loadAllActiveWorldInfoEntries();
+      const entries = allowedEntries(await loadAllActiveWorldInfoEntries());
       loreText = entries
         .slice(0, 8)
         .map((e) => `${e.comment || ''}: ${e.content || ''}`)
@@ -563,7 +600,7 @@ export async function compileChatWorldPrimitives(options = {}) {
     }
     const msgs = buildWorldBatchLocalizePrompt(loreText, sceneCtx.worldTag, batches[i]);
     const llmRes = await callAtlasLLM(settings, msgs, {
-      timeoutMs: 45000,
+      timeoutMs: settings.api.timeoutMs,
       maxTokens: 1600,
       useJsonMode: false,
     });
@@ -726,14 +763,14 @@ export async function psycheAtlasIntercept(chat, contextSize, abort, type) {
       .filter((m) => m.content);
     const recentText = normalizedMsgs.map((m) => extractStoryProse(m.content)).join('\n');
 
-    let allEnrolled = await listAllCharacters(chatKey);
+    let allEnrolled = (await listAllCharacters(chatKey)).filter(p => !blocked(p));
 
     // 若开启新人物自动识别导入：在发送前先用本地世界书比对，仅当新人物确实在对话中出场才建档
     if (settings.autoEnrollOnChat && normalizedMsgs.length > 0) {
-      const worldEntries = await loadAllActiveWorldInfoEntries();
+      const worldEntries = allowedEntries(await loadAllActiveWorldInfoEntries());
       if (stale()) return;
       const newlyDiscovered = discoverLocalNewCharacters(normalizedMsgs, allEnrolled, worldEntries).filter((c) =>
-        isCandidateEvidencedInDialogue(c, normalizedMsgs),
+        !blocked(c) && isCandidateEvidencedInDialogue(c, normalizedMsgs),
       );
       for (const cand of newlyDiscovered.slice(0, 2)) {
         const key = normalizeCharacterKey(cand.name);
@@ -743,11 +780,13 @@ export async function psycheAtlasIntercept(chat, contextSize, abort, type) {
         const seedText = [matched.primaryLoreText, cand.dialogueExcerpt].filter(Boolean).join('\n\n');
         if (seedText) {
           const localPayload = extractLocalFiveLayerBootstrap(cand.name, seedText);
-          prof = applyFiveLayerBootstrap(prof, localPayload, { now: Date.now(), source: 'local' });
+          prof = applyFiveLayerBootstrap(prof, localPayload, { now: Date.now(), source: 'local', lore: seedText, player: playerName() });
         }
+        if (blocked(cand) || stale()) continue;
         await saveCharacterProfile(key, prof, chatKey);
         if (settings.api.baseUrl && settings.api.model) {
           bootstrapCharacter(key, true, {
+            automatic: true,
             chatKey,
             aliases: cand.aliases,
             dialogueExcerpt: cand.dialogueExcerpt,
@@ -755,7 +794,7 @@ export async function psycheAtlasIntercept(chat, contextSize, abort, type) {
         }
       }
       if (newlyDiscovered.length > 0) {
-        allEnrolled = await listAllCharacters(chatKey);
+        allEnrolled = (await listAllCharacters(chatKey)).filter(p=>!blocked(p));
       }
     }
 
@@ -803,7 +842,7 @@ export async function psycheAtlasIntercept(chat, contextSize, abort, type) {
 
     // 生成前先对在场人物执行角色卡/状态栏长期属性实时同步（有则同步，无则保持自主演化）
     for (const prof of targets) {
-      if (prof.manualLocks?.characterLocked) continue;
+      if (blocked(prof) || prof.manualLocks?.characterLocked) continue;
       const syncRes = syncLongTermAffectFromSources(prof, {
         hostVariables,
         recentMessages: rawHistory.length ? rawHistory : normalizedMsgs,
@@ -827,7 +866,9 @@ export async function psycheAtlasIntercept(chat, contextSize, abort, type) {
     }
 
     // 多 NPC 同场时每轮最多只给主活跃角色发一次统一冲动（含亲密互动与逃生舱）；重刷(swipe)时自动重掷
-    const chatLive = await getChatLiveliness(chatKey);
+    const input = memoryInput(rawHistory.length ? rawHistory : normalizedMsgs, targets);
+    const savedLive = await getChatLiveliness(chatKey);
+    const chatLive = settings.liveliness.enabled ? rememberTurn(savedLive, input) : savedLive;
     const worldContextHint = [
       primaryTarget.localizedPrimitivesMeta?.worldTag || '',
       primaryTarget.layer5_ecology5p?.ecology?.microsystem || '',
@@ -837,12 +878,18 @@ export async function psycheAtlasIntercept(chat, contextSize, abort, type) {
       .filter(Boolean)
       .join('\n');
     const livePlan = buildLivelinessTurnPlan(primaryTarget, chatLive, settings, {
+      topic: input.text, sourceId: input.sourceId,
       nowMs,
       isSwipe: type === 'swipe',
       worldText: worldContextHint,
       recentText,
     });
-    await saveChatLiveliness(chatKey, livePlan.nextChatLiveliness);
+    const followOptions = { nowMs, topic:input.text, sourceId:input.sourceId,
+      isSwipe:type==='swipe', realTime:settings.liveliness.timeSource === 'real' };
+    const secondary = targets[1];
+    const secondFollow = secondary && livePlan.enabled && !livePlan.impulse.recalledMemory &&
+      livePlan.sceneContext?.tensionLevel <= 3 && secondary.layer3_adaptations.state.tension < 75
+      ? pickFollowUp(chatLive, secondary.characterKey, followOptions, livePlan.turnIndex) : null;
     if (!primaryTarget.manualLocks?.characterLocked && livePlan.addressChoice?.term && livePlan.addressChoice.term !== primaryTarget.rapport?.lastAddressTerm) {
       primaryTarget.rapport = { ...primaryTarget.rapport, lastAddressTerm: livePlan.addressChoice.term };
       savePrimary = true;
@@ -870,7 +917,7 @@ export async function psycheAtlasIntercept(chat, contextSize, abort, type) {
             ...livePlan,
             moodInfo: ownMood,
             addressChoice: ownAddr,
-            impulse: { triggered: false, promptLine: '' },
+            impulse: secondFollow ? {triggered:true, promptLine:secondFollow.line, recalledMemory:secondFollow.memory} : { triggered: false, promptLine: '' },
           },
         });
       })
@@ -891,7 +938,24 @@ export async function psycheAtlasIntercept(chat, contextSize, abort, type) {
       impulsePrompt: livePlan.impulse?.promptLine || '',
       turnIndex: livePlan.turnIndex || chatLive.turnIndex,
     };
+    if (stale() || targets.some(p=>blocked(p))) { clearInjection(); return; }
     const injectedOk = injectDirectorPrompt(promptText, 1);
+    const planned = livePlan.nextChatLiveliness;
+    const recalled = livePlan.impulse.recalledMemory || secondFollow?.memory;
+    const cue = secondFollow?.line || livePlan.impulse.promptLine;
+    const sent = recalled && injectedOk && promptText.includes(cue);
+    if (recalled && !sent) {
+      planned.casualMemories = chatLive.casualMemories;
+      planned.nextRecallTurn = chatLive.nextRecallTurn;
+      planned.impulse = chatLive.impulse;
+    }
+    if (secondFollow && sent) {
+      const m = planned.casualMemories.find(item => item.id === recalled.id);
+      if (m) Object.assign(m, {status:m.kind === 'promise' ? 'asked' : m.status,
+        recalledCount:m.recalledCount+1, lastRecallTurn:planned.turnIndex, lastRecalledAt:nowMs});
+    }
+    await saveChatLiveliness(chatKey, planned);
+    if (stale()) return;
     runtime.lastInjectedPrompt = promptText;
     runtime.lastInjectionMeta = {
       ok: injectedOk,
@@ -931,15 +995,26 @@ export async function runPostTurnEvaluation(options = {}) {
       return { ok: false, imported: [], message: '当前聊天尚无对话内容可扫描' };
     }
 
-    const worldEntries = await loadAllActiveWorldInfoEntries();
-    let allKnown = await listAllCharacters(capturedChatKey);
+    let allKnown = (await listAllCharacters(capturedChatKey)).filter(p=>!blocked(p));
+    const early = detectPresentCharacters(recentMessages, allKnown, '', {strictCurrentScene:true});
+    if (!options.scanOnly && settings.liveliness.enabled) {
+      await storeMemory(capturedChatKey, memoryInput(recentMessages, early));
+    }
+
+    const lastMsg = recentMessages.at(-1);
+    const turnEventId = makeTurnEventId(lastMsg);
+    const duplicate = early.length && early.every(p => p.meta.lastEventId === turnEventId);
+    const worldEntries = settings.autoEnrollOnChat || options.scanOnly ? allowedEntries(await loadAllActiveWorldInfoEntries()) : [];
+    let joint = null;
+    let jointFailure = null;
+    const existing = early.filter(p => !p.manualLocks.characterLocked && p.meta.lastEventId !== turnEventId);
 
     // 1. 新角色自动识别导入 + 比对世界书完善五层画像（严格限定于当前对话实际出场人物）
     const newlyImportedNames = [];
     if (settings.autoEnrollOnChat || options.scanOnly) {
       /** @type {Array<{ name: string, aliases: string[], dialogueExcerpt: string }>} */
       let discovered = [];
-      if (settings.api.baseUrl && settings.api.model) {
+      if ((!duplicate || options.scanOnly) && settings.api.baseUrl && settings.api.model) {
         const candidateNames = Array.from(
           new Set(
             worldEntries
@@ -949,7 +1024,21 @@ export async function runPostTurnEvaluation(options = {}) {
           ),
         );
         const discMsgs = buildNewCharacterDiscoveryPrompt(recentMessages, allKnown, candidateNames);
-        const discRes = await callAtlasLLM(settings, discMsgs, { maxTokens: 800, useJsonMode: false });
+        const combine = !options.scanOnly && existing.length > 0;
+        if (combine) {
+          const evaluation = buildTurnEvaluationPrompt(existing, recentMessages);
+          discMsgs[0].content = discMsgs[0].content.split('仅返回严格 JSON')[0] + '\n' +
+            evaluation[0].content + '\n从 dialogue 的最后四条评估 profiles，仅从用户最新发言提取随口记忆。合并两个任务，返回同一个 JSON 对象。除 updates 和 casualMemory 外，必须同时提供 newCharacters 数组，每项为 {name, aliases, dialogueExcerpt}，没有新人物时给空数组。';
+          discMsgs[1].content = JSON.stringify({ ...JSON.parse(discMsgs[1].content),
+            profiles: JSON.parse(evaluation[1].content).profiles });
+        }
+        let discRes = await callAtlasLLM(settings, discMsgs, { maxTokens: combine ? 2700 : 800, useJsonMode:false });
+        if (combine && !discRes.ok) jointFailure = discRes;
+        if (combine && discRes.ok) joint = safeParseJson(discRes.content).data;
+        if (combine && discRes.ok && !Array.isArray(joint?.newCharacters)) {
+          discRes = await callAtlasLLM(settings, buildNewCharacterDiscoveryPrompt(recentMessages, allKnown, candidateNames),
+            {maxTokens:800, useJsonMode:false});
+        }
         if (discRes.ok) {
           const parsed = safeParseJson(discRes.content);
           if (parsed.ok && isPlainObject(parsed.data) && Array.isArray(parsed.data.newCharacters)) {
@@ -977,7 +1066,7 @@ export async function runPostTurnEvaluation(options = {}) {
       const mergedMap = new Map();
       for (const c of [...discovered, ...localDiscovered]) {
         const k = String(c?.name || '').trim().toLowerCase();
-        if (!k || mergedMap.has(k)) continue;
+        if (!k || mergedMap.has(k) || blocked(c)) continue;
         mergedMap.set(k, c);
       }
       discovered = Array.from(mergedMap.values());
@@ -1015,14 +1104,15 @@ export async function runPostTurnEvaluation(options = {}) {
           source = 'local';
         }
         if (payload) {
-          prof = applyFiveLayerBootstrap(prof, payload, { now: Date.now(), source });
+          prof = applyFiveLayerBootstrap(prof, payload, { now: Date.now(), source, lore: primaryLore, player: playerName() });
         }
+        if (blocked(cand) || getCurrentChatKey() !== capturedChatKey) continue;
         await saveCharacterProfile(key, prof, capturedChatKey);
         newlyImportedNames.push(prof.characterName);
       }
 
       if (newlyImportedNames.length > 0) {
-        allKnown = await listAllCharacters(capturedChatKey);
+        allKnown = (await listAllCharacters(capturedChatKey)).filter(p=>!blocked(p));
       }
     }
 
@@ -1033,6 +1123,29 @@ export async function runPostTurnEvaluation(options = {}) {
       return { ok: true, imported: newlyImportedNames, message };
     }
     const present = detectPresentCharacters(recentMessages, allKnown, '', { strictCurrentScene: true });
+    const report = lastMsg.role === 'assistant' ? lastMsg.content : '';
+    const named = [...new Set([...allKnown.map(p=>p.characterName), ...settings.blockedNames])].filter(n=>report.includes(n));
+    const ctx = getSTContext();
+    const groupId = ctx?.groupId ?? ctx?.group_id;
+    const solo = !present.length && !named.length && (groupId == null || groupId === '') &&
+      (!lastMsg.name || /^(?:旁白|narrator|assistant)$/i.test(lastMsg.name)) ? getActiveCharacterIdentity()?.characterName : '';
+    for (const p of allKnown) {
+      if (!present.includes(p) && (named.includes(p.characterName) || lastMsg.name === p.characterName || solo === p.characterName) &&
+          narrativeChange(report,p.characterName,named.length ? named : [p.characterName])) present.push(p);
+    }
+    // A named status panel can arrive without any action or dialogue. Refresh
+    // that card, without inventing a new scene or requesting another AI evaluation.
+    for (const p of allKnown) {
+      if (present.includes(p) || blocked(p) || p.manualLocks.characterLocked ||
+          !(named.includes(p.characterName) || lastMsg.name === p.characterName || solo === p.characterName)) continue;
+      const bars = affectCandidates(p,{ recentMessages, hostVariables:{singleName:solo} }).filter(f => f.source === 'status_bar');
+      if (!bars.length) continue;
+      const hostVariables = await readHostVariables();
+      const latest = await readLiveTarget(p.characterKey,capturedChatKey,p);
+      if (!latest || blocked(latest) || latest.manualLocks.characterLocked) continue;
+      const sync = syncLongTermAffectFromSources(latest, { hostVariables, recentMessages });
+      await saveCharacterProfile(latest.characterKey,alignAffect(latest,sync),capturedChatKey);
+    }
     if (present.length === 0) {
       const msg =
         newlyImportedNames.length > 0
@@ -1043,17 +1156,19 @@ export async function runPostTurnEvaluation(options = {}) {
       return { ok: true, imported: newlyImportedNames, message: msg };
     }
 
-    const unlockedPresent = present.filter((p) => !p.manualLocks?.characterLocked);
+    const unlockedPresent = present.filter((p) => !blocked(p) && !p.manualLocks?.characterLocked && p.meta.lastEventId !== turnEventId);
     const nowMs = Date.now();
-    const lastMsg = recentMessages[recentMessages.length - 1];
-    const turnEventId = makeTurnEventId(lastMsg);
+
 
     /** @type {Map<string, any>} */
     const aiEventMap = new Map();
     let extractedCasualMem = '';
     if (unlockedPresent.length > 0 && settings.api.baseUrl && settings.api.model) {
       const msgs = buildTurnEvaluationPrompt(unlockedPresent, recentMessages);
-      const llmRes = await callAtlasLLM(settings, msgs, { maxTokens: 1800, useJsonMode: false });
+      const complete = Array.isArray(joint?.updates) && unlockedPresent.every(p => joint.updates.some(u =>
+        [p.characterKey,p.characterName].includes(u?.characterKey || u?.characterName)));
+      const llmRes = complete ? {ok:true,content:JSON.stringify(joint)}
+        : jointFailure || await callAtlasLLM(settings, msgs, { maxTokens: 1800, useJsonMode: false });
       if (llmRes.ok) {
         const parsed = safeParseJson(llmRes.content);
         if (parsed.ok && isPlainObject(parsed.data) && typeof parsed.data.casualMemory === 'string') {
@@ -1092,15 +1207,8 @@ export async function runPostTurnEvaluation(options = {}) {
       }
     }
 
-    // 捕捉用户随口提到的非核心小事，写入当前聊天的随口记忆库供十几轮后随机翻旧账
-    const casualCandidate = extractedCasualMem || extractLocalCasualMemory(recentMessages);
-    if (casualCandidate) {
-      const curLive = await getChatLiveliness(capturedChatKey);
-      const nextLive = appendCasualMemory(curLive, casualCandidate, {
-        turnIndex: curLive.turnIndex,
-        nowMs,
-      });
-      await saveChatLiveliness(capturedChatKey, nextLive);
+    if (settings.liveliness.enabled) {
+      await storeMemory(capturedChatKey, memoryInput(recentMessages, present, extractedCasualMem));
     }
 
     // 若开启 P2 主模型 <inner_thought> 标签模式，从最近一条助手回复里提取内心独白
@@ -1115,7 +1223,11 @@ export async function runPostTurnEvaluation(options = {}) {
     if (getCurrentChatKey() !== capturedChatKey) return staleTarget();
     const names = [];
     for (let pIdx = 0; pIdx < present.length; pIdx += 1) {
-      let prof = present[pIdx];
+      // A long-running analysis may finish after a user edit or a world book refresh.
+      const original = present[pIdx];
+      let prof = await readLiveTarget(original.characterKey, capturedChatKey, original);
+      if (!prof || blocked(prof)) continue;
+      present[pIdx] = prof;
       if (prof.manualLocks?.characterLocked) {
         names.push(prof.characterName + '(手动锁定)');
         continue;
@@ -1140,6 +1252,8 @@ export async function runPostTurnEvaluation(options = {}) {
         continue;
       }
       const nextProf = stepRes.profile;
+      const delta = narrativeChange(report, prof.characterName, named.length ? named : present.map(p=>p.characterName), present[pIdx].longTermAffect.affection);
+      applyStoryChange(nextProf, present[pIdx], delta, turnEventId);
       if (Array.isArray(ev.socialNetworkDelta) && ev.socialNetworkDelta.length > 0) {
         nextProf.layer5_ecology5p = {
           ...nextProf.layer5_ecology5p,
@@ -1279,7 +1393,7 @@ export async function resynthesizeLiveProjection(characterKey, chatKeyOverride =
   if (settings.api.baseUrl && settings.api.model) {
     const msgs = buildLiveProjectionPrompt(current, recentMessages);
     const res = await callAtlasLLM(settings, msgs, {
-      timeoutMs: Math.max(Number(settings.api.timeoutMs) || 20000, 30000),
+      timeoutMs: settings.api.timeoutMs,
       maxTokens: 600,
       useJsonMode: false,
     });
@@ -1391,6 +1505,8 @@ export function syncCardAffect(characterKey, change = null) {
         meta.lastSyncedAt = null;
         meta.sourcePath = meta.sourceKey = meta.sourceChannel = '';
       }
+      meta.storyDelta = 0;
+      meta.storyBase = null;
       meta.policy = policy;
       meta.mode = policy === 'manual' ? 'manual' : 'autonomous';
     }
@@ -1435,7 +1551,7 @@ export async function updateSettings(nextSettings) {
   runtime.settings = saved;
   runtime.settingsLoaded = true;
   syncCoexistenceFlags(saved.enabled);
-  if (!saved.enabled) clearInjection();
+  if (!saved.enabled || runtime.lastInjectionMeta?.targets?.some(n=>blocked(n,saved))) clearInjection();
   runtime.statusMessage = 'PsycheAtlas 配置已保存并生效';
   notifyListeners();
   return saved;
@@ -1513,7 +1629,26 @@ export const psycheAtlasController = Object.freeze({
     await forceOpenAndResetModal();
   },
   getAllCharacters: () => listAllCharacters(getCurrentChatKey()),
+  async setNameBlocked(name, active) {
+    const clean = String(name).trim().slice(0,140);
+    if (!clean || !blockKey(clean)) throw Error('请输入有效名称');
+    const settings = normalizeSettings(await ensureSettings());
+    settings.blockedNames = settings.blockedNames.filter(n => blockKey(n) !== blockKey(clean));
+    if (active) settings.blockedNames.push(clean);
+    return updateSettings(settings);
+  },
   getChatLiveliness: () => getChatLiveliness(getCurrentChatKey()),
+  async setPromiseStatus(id, status) {
+    const chatKey = getCurrentChatKey();
+    const live = await getChatLiveliness(chatKey);
+    const m = live.casualMemories.find(x=>x.id===id && x.kind==='promise');
+    if (m && ['open','done','cancelled'].includes(status)) {
+      m.status = status;
+      if (status === 'open') m.lastRecallTurn = null;
+      await saveChatLiveliness(chatKey,live);
+      notifyListeners();
+    }
+  },
   deleteCasualMemory: async (memId) => {
     const ck = getCurrentChatKey();
     const cur = await getChatLiveliness(ck);
@@ -1625,7 +1760,7 @@ export async function initPsycheAtlas() {
         const targets = detectPresentCharacters(getRecentMessages(4), known, '', { strictCurrentScene: true });
         for (const p of targets) {
           if (chatKey !== getCurrentChatKey()) break;
-          if (!p.manualLocks.characterLocked) await syncCardAffect(p.characterKey);
+          if (!blocked(p) && !p.manualLocks.characterLocked) await syncCardAffect(p.characterKey);
         }
       } catch (err) { console.warn('[PsycheAtlas] card refresh failed', err); }
     }, delay);

@@ -714,6 +714,9 @@ export function normalizeLongTermAffect(raw, fallbackRapport = null) {
       sourcePath: typeof m.sourcePath === 'string' ? m.sourcePath.slice(0, 240) : '',
       scaleMin: Number.isFinite(m.scaleMin) ? m.scaleMin : null,
       scaleMax: Number.isFinite(m.scaleMax) ? m.scaleMax : null,
+      storyDelta: round1(clamp(m.storyDelta, -100, 100, 0)),
+      storyBase: Number.isFinite(m.storyBase) ? m.storyBase : null,
+      storyEvent: typeof m.storyEvent === 'string' ? m.storyEvent.slice(0,100) : '',
       cardValue: Number.isFinite(m.cardValue) ? m.cardValue : null,
       sourceKey: typeof m.sourceKey === 'string' ? m.sourceKey.trim().slice(0, 48) : '',
       sourceChannel: typeof m.sourceChannel === 'string' ? m.sourceChannel.trim().slice(0, 32) : '',
@@ -747,6 +750,13 @@ export function normalizeLongTermAffect(raw, fallbackRapport = null) {
     desire: round1(clamp(src.desire, 0, 100, LONG_TERM_AFFECT_SPECS.desire.defaultVal)),
     submission: round1(clamp(src.submission, 0, 100, LONG_TERM_AFFECT_SPECS.submission.defaultVal)),
     dependence: round1(clamp(src.dependence ?? rap.dependence, 0, 100, LONG_TERM_AFFECT_SPECS.dependence.defaultVal)),
+    templateMode: ['default','card'].includes(src.templateMode) ? src.templateMode : 'auto',
+    cardTemplate: (Array.isArray(src.cardTemplate) ? src.cardTemplate : []).filter(x => isPlainObject(x) && typeof x.label === 'string' && Number.isFinite(x.raw)).slice(0,64).map(x => ({
+      label: x.label.slice(0,64), raw: x.raw, display: String(x.display ?? x.raw).slice(0,48),
+      min: Number.isFinite(x.min) ? x.min : 0, max: Number.isFinite(x.max) ? x.max : 100,
+      axis: LONG_TERM_AFFECT_KEYS.includes(x.axis) ? x.axis : '', source: String(x.source || '').slice(0,180),
+    })),
+    templateFresh: src.templateFresh === true,
     syncMeta,
     syncedExtras,
   };
@@ -758,8 +768,9 @@ export function normalizeRapport(raw) {
   const addressLadder = Array.isArray(src.addressLadder)
     ? src.addressLadder
         .filter((item) => isPlainObject(item) && typeof item.term === 'string' && item.term.trim())
-        .slice(0, 12)
+        .slice(0, 80)
         .map((item) => ({
+          generated: item.generated === true,
           id: typeof item.id === 'string' && item.id.trim() ? item.id.trim() : createId('addr'),
           term: item.term.trim().slice(0, 24),
           when: typeof item.when === 'string' ? item.when.trim().slice(0, 80) : '',
@@ -773,6 +784,7 @@ export function normalizeRapport(raw) {
     playfulness: round1(clamp(src.playfulness, 0, 100, 40)),
     dependence: round1(clamp(src.dependence, 0, 100, 20)),
     addressLadder,
+    removedTerms: normalizeStringArray(src.removedTerms, 500),
     lastAddressTerm: typeof src.lastAddressTerm === 'string' ? src.lastAddressTerm.trim().slice(0, 24) : '',
     lifeSlice: {
       date: typeof rawSlice.date === 'string' ? rawSlice.date.trim().slice(0, 20) : '',
@@ -809,6 +821,13 @@ export function normalizeChatLiveliness(raw, chatKey = undefined) {
         .map((m) => ({
           id: typeof m.id === 'string' && m.id.trim() ? m.id.trim() : createId('cmem'),
           text: m.text.trim().slice(0, 160),
+          owners: normalizeStringArray(m.owners, 12),
+          kind: m.kind === 'promise' ? 'promise' : 'note',
+          status: ['open','asked','done','cancelled'].includes(m.status) ? m.status : 'open',
+          dueAt: Number.isFinite(m.dueAt) ? m.dueAt : null,
+          overdue: m.overdue === true,
+          sourceId: typeof m.sourceId === 'string' ? m.sourceId.slice(0,100) : '',
+          lastRecallTurn: Number.isFinite(m.lastRecallTurn) ? m.lastRecallTurn : null,
           aboutWhom: typeof m.aboutWhom === 'string' ? m.aboutWhom.trim().slice(0, 40) : '用户',
           turnIndex: Math.max(0, Math.floor(clamp(m.turnIndex, 0, 1000000, 0))),
           createdAt:
@@ -836,6 +855,7 @@ export function normalizeChatLiveliness(raw, chatKey = undefined) {
       log,
     },
     casualMemories,
+    memoryInputs: normalizeStringArray(src.memoryInputs, 60),
     nextRecallTurn: Math.max(1, Math.floor(clamp(src.nextRecallTurn, 1, 1000000, 12))),
     worldPrimitives,
     worldPrimitivesMeta: {
@@ -1004,6 +1024,7 @@ export function normalizeSettings(raw) {
     enabled: typeof src.enabled === 'boolean' ? src.enabled : true,
     showFloatingHud: typeof src.showFloatingHud === 'boolean' ? src.showFloatingHud : true,
     autoEvaluateOnMessage: typeof src.autoEvaluateOnMessage === 'boolean' ? src.autoEvaluateOnMessage : true,
+    blockedNames: normalizeStringArray(src.blockedNames, 10000),
     autoEnrollOnChat: typeof src.autoEnrollOnChat === 'boolean' ? src.autoEnrollOnChat : true,
     maxPromptChars: Math.round(clamp(src.maxPromptChars, 400, 3200, 1350)),
     liveliness: {
@@ -1027,7 +1048,7 @@ export function normalizeSettings(raw) {
           : 'https://api.openai.com/v1',
       apiKey: typeof rawApi.apiKey === 'string' ? rawApi.apiKey.trim() : '',
       model: typeof rawApi.model === 'string' ? rawApi.model.trim() : '',
-      timeoutMs: Math.round(clamp(rawApi.timeoutMs, 1500, 120000, 20000)),
+      timeoutMs: Math.round(clamp(rawApi.timeoutMs === 20000 ? 180000 : rawApi.timeoutMs, 30000, 900000, 180000)),
       extraHeaders,
     },
   };

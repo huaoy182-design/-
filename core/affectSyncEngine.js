@@ -78,15 +78,16 @@ export function extractAttributesFromStatusBar(characterName, recentMessages, si
   if (!msg) return out;
   const plain = msg.content.slice(-40000)
     .replace(/<(think|UpdateVariable|analysis|script|style)\b[^>]*>[\s\S]*?<\/\1>/gi, '')
+    .replace(/<\/(?:td|th)>\s*<(?:td|th)\b[^>]*>/gi, '|')
     .replace(/<(?:br|\/tr|\/p|\/div)\b[^>]*>/gi, '\n').replace(/<[^>]{1,120}>/g, ' ')
-    .replace(/[*\x60"]/g, '').replace(/([【\[])/g, '\n$1');
-  const kv = /([\u3400-\u9fffA-Za-z_]{2,16})\s*(?:[:：=]|\|)\s*([+-]?\d+(?:\.\d+)?(?:\s*\/\s*\d+(?:\.\d+)?)?[%％]?)/g;
+    .replace(/[*\x60"]/g, '').replace(/｜/g,'|').replace(/([【\[])/g, '\n$1');
+  const kv = /([\u3400-\u9fffA-Za-z_·]{1,32})\s*(?:[:：=]|\|)\s*([+-]?\d+(?:\.\d+)?(?:\s*\/\s*\d+(?:\.\d+)?)?[%％]?)/g;
   let ttl = singleName === name || msg.name === name ? 1000 : 0;
   for (let line of plain.split(/[\r\n]+/)) {
     line = line.trim();
     if (!line) continue;
     const head = /^(?:#{1,5}\s*)?(?:[【\[]([^】\]]{1,36})[】\]]|(?:姓名|名字|角色名|角色|人物)\s*[:：]\s*([^\s|，,]+)|([^\s|:：]{1,24})\s*(?:[-—|｜]|[:：](?!\s*[-+\d])))/.exec(line);
-    if (head) {
+    if (head && !/^[\u3400-\u9fffA-Za-z_·]+\s*(?:[:：=]|\|)\s*[-+]?\d/.test(line)) {
       const who = (head[1] || head[2] || head[3]).trim().replace(/(?:的?状态栏?|的?属性)$/, '');
       if (who && !/^(?:状态栏?|关系|情感|对玩家|对用户)$/.test(who) && !mapAttributeToCoreKey(who)) {
         ttl = who === name ? 9 : 0;
@@ -95,9 +96,13 @@ export function extractAttributesFromStatusBar(characterName, recentMessages, si
     } else if (line === name) ttl = 9;
     if (ttl-- <= 0) continue;
     for (const match of line.matchAll(kv)) {
-      const rawKey = match[1], parsed = readNumber(match[2]);
-      if (!parsed || IGNORED_VAR_KEY_RE.test(rawKey)) continue;
-      out.push({ ...parsed, rawKey, source: 'status_bar', sourcePath: '状态栏 · ' + rawKey,
+      let rawKey = match[1];
+      const owned = /^(.{2,16})的(好感度?|亲密度?|信任度?|依赖度?)$/.exec(rawKey);
+      if (owned && owned[1] !== name) continue;
+      if (owned) rawKey = owned[2];
+      const parsed = readNumber(match[2]);
+      if (!parsed || (/^\+/.test(match[2]) && !match[2].includes('/') && mapAttributeToCoreKey(rawKey) === 'affection')) continue;
+      out.push({ ...parsed, display: match[2], rawKey, source: 'status_bar', sourcePath: '状态栏 · ' + rawKey,
         id: JSON.stringify(['状态栏',rawKey]), writable: false });
     }
   }
@@ -137,6 +142,17 @@ export function syncLongTermAffectFromSources(profile, sources = {}) {
   // Explicitly named paths win over unscoped fields within the same source.
   const rank = field => (['楼层','聊天','角色卡','变量','状态栏'].indexOf(field.scope || '状态栏') * 2) + (field.direct ? 0 : 1);
   auto.sort((a,b) => rank(a) - rank(b));
+  const status = auto.filter(f => f.source === 'status_bar');
+  const fields = status.length ? status : auto.filter(f =>
+    (f.direct && !IGNORED_VAR_KEY_RE.test(f.rawKey)) || mapAttributeToCoreKey(f.rawKey) || EXTRA_AFFECT_ALLOW_RE.test(f.rawKey));
+  if (!allLocked) {
+    next.templateFresh = fields.length > 0;
+    if (fields.length) next.cardTemplate = fields.map(f => ({
+      label:f.rawKey, raw:f.raw, display:f.display ?? String(f.raw), min:f.min, max:f.max,
+      axis:LONG_TERM_AFFECT_KEYS.find(k=>base.syncMeta[k].binding===f.id) || mapAttributeToCoreKey(f.rawKey),
+      source:f.sourcePath,
+    }));
+  }
   for (const key of LONG_TERM_AFFECT_KEYS) {
     const prev = base.syncMeta[key];
     const manual = prev.policy === 'manual';
@@ -158,11 +174,13 @@ export function syncLongTermAffectFromSources(profile, sources = {}) {
     const value = round1(clamp(scaled, 0, 100, next[key]));
     const blocked = manual || isLocked(key);
     if (!blocked) {
-      next[key] = value;
+      const keep = prev.storyDelta && prev.storyBase === value && prev.policy === 'auto' && prev.sourcePath === item.sourcePath;
+      next[key] = keep ? round1(clamp(value + prev.storyDelta,0,100)) : value;
+      if (!keep) next.syncMeta[key] = { ...prev, storyBase:null, storyDelta:0 };
       touchedCore.add(key);
     }
     next.syncMeta[key] = {
-      ...prev, mode: manual ? 'manual' : 'synced', sourceKey: item.rawKey.slice(0,48),
+      ...next.syncMeta[key], mode: manual ? 'manual' : 'synced', sourceKey: item.rawKey.slice(0,48),
       sourceChannel: item.source, sourcePath: item.sourcePath, cardValue: value,
       lastSyncedAt: blocked ? prev.lastSyncedAt : nowMs,
     };
@@ -258,4 +276,44 @@ export function summarizeLongTermSubstrate(profile) {
       : '';
 
   return `长期关系底色：${coreLine}${tagText}${extrasText}。`;
+}
+
+// Interpret a report of change once. A new absolute value from this same reply wins.
+export function narrativeChange(text, name, names = [], previous = 0) {
+  const clean = String(text || '').replace(/<(think|analysis|UpdateVariable|script|style)\b[^>]*>[\s\S]*?<\/\1>/gi,'');
+  let actor = '';
+  for (const line of clean.split(/[。！？；\n]/)) {
+    for (const part of line.split(/[，,]/)) {
+      const hits = names.filter(n => n && part.includes(n));
+      if (hits.length) actor = hits.length===1 ? hits[0] : '?';
+      if (actor ? actor !== name : names.length !== 1) continue;
+      if (/如果|假如|可能|似乎|希望|并未|没有|不会|未曾|并不|不再|尚未|是否|将会|玩家对|你对|并没有|并非|并无|本来|以为|未能|并没|至今未|不曾|未提升|未发生|不一定/.test(part)) continue;
+      if (/好感度?\s*[:：]\s*-\d/.test(part)) continue; // A signed card value, not a decrement.
+      const absolute = /(?:好感度?|亲密度?)(?:值)?\s*(?:从\s*\d+(?:\.\d+)?\s*)?(?:显著|大幅|明显)?(?:提升|上升|增加|提高|增长|下降|降低|减少|升|降|变|达到|变成)(?:至|到|为)?\s*(\d+(?:\.\d+)?)/.exec(part);
+      if (absolute && /至|到|变为|变成/.test(absolute[0])) return Number(absolute[1]) - previous;
+      const match = /(?:好感度?|亲密度?)(?:值)?(?:[：:\s]*)(?:(?:发生|获得|有了|有所|得到|出现|明显地|了|的|对你|对玩家|大幅度地)\s*){0,3}(显著|明显|大幅度?|大大|急剧|小幅|微微|略微|轻微|稍微)?(?:地|的)?\s*(提升|上升|增加|提高|增长|加深|下降|降低|减少|下滑|暴涨|骤降|[+-])(?:了|约|为)?\s*([0-9]+(?:\.[0-9]+)?)?/.exec(part);
+      if (!match || /[至到]/.test(part[match.index+match[0].length] || '') || (/[+-]/.test(match[2]) && !match[3])) continue;
+      const amount = match[3] ? Number(match[3]) : /显著|明显|大|急剧|暴涨|骤降/.test(match[0]) ? 8 : /微|小幅|略/.test(match[0]) ? 1 : 3;
+      return /下降|降低|减少|下滑|骤降|-/.test(match[2]) ? -amount : amount;
+    }
+  }
+  return 0;
+}
+
+export function applyStoryChange(next, before, delta, eventId) {
+  if (!delta) return;
+  const lt = next.longTermAffect;
+  const meta = lt.syncMeta.affection;
+  const old = before.longTermAffect;
+  const locks = next.manualLocks?.lockedPaths || [];
+  if (next.manualLocks?.characterLocked || locks.some(k=>['affection','longTermAffect','longTermAffect.affection'].includes(k)) ||
+      ['manual','bound'].includes(meta.policy) || meta.storyEvent === eventId) return;
+  const card = meta.cardValue;
+  if (card != null && card !== old.syncMeta.affection.cardValue) return;
+  const value = round1(clamp(old.affection + delta, 0, 100));
+  lt.affection = value;
+  meta.storyDelta = round1(value - (card ?? old.affection));
+  meta.storyBase = card;
+  meta.storyEvent = eventId;
+  if (!locks.includes('rapport') && !locks.includes('rapport.intimacy')) next.rapport.intimacy = value;
 }

@@ -360,7 +360,8 @@ export function createAtlasStorage() {
     }
     if (isPlainObject(parsed.settings)) {
       const local = await getSettings();
-      await saveSettings({ ...parsed.settings, api: local.api });
+      const incoming = Array.isArray(parsed.settings.blockedNames) ? parsed.settings.blockedNames : [];
+      await saveSettings({ ...parsed.settings, api: local.api, blockedNames: [...local.blockedNames, ...incoming] });
     }
     return { ok: true, count, error: null };
   }

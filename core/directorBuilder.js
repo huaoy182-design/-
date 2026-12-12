@@ -235,10 +235,12 @@ function compilePrompt(profile, options, details) {
         .join('；')
     : '';
 
+  const recall = livePlan?.impulse?.recalledMemory ? livePlan.impulse.promptLine : '';
+  const recallLine = recall && remaining >= details.rule.short.length + recall.length + 2 ? fit(recall) : '';
   const ruleLine = fit(details.rule.full) || fit(details.rule.short) || fit(details.rule.lead);
   const coreAnchor = details.coreSummary && remaining >= 29
     ? fit('核心性格底色（不可违背）：' + compact(details.coreSummary, Math.min(220, remaining - 16)) + '。') : '';
-  const impulseLine = fit(livePlan?.impulse?.triggered && remaining > 48
+  const impulseLine = recallLine || fit(!recall && livePlan?.impulse?.triggered && remaining > 48
     ? compact(livePlan.impulse.promptLine, remaining - 1) : '');
   const longTermLine = fit(summarizeLongTermSubstrate(profile));
   const moodAddrLine = fit(moodAddrText ? `${moodAddrText}。` : '');

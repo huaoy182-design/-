@@ -157,6 +157,7 @@ export function getRecentMessages(limit = 8) {
       role: msg.is_user === true || msg.role === 'user' ? 'user' : 'assistant',
       name: typeof msg.name === 'string' ? msg.name.trim() : '',
       content: text,
+      messageIndex: i,
       timestamp: parsedTs,
     });
   }
@@ -616,7 +617,8 @@ export async function readCharacterLoreText(options = {}) {
   const targetKey = typeof options.characterKey === 'string' ? options.characterKey.trim() : '';
   const aliases = Array.isArray(options.aliases) ? options.aliases : [];
 
-  const allWorldEntries = await loadAllActiveWorldInfoEntries();
+  const entries = await loadAllActiveWorldInfoEntries();
+  const allWorldEntries = options.filterEntries ? options.filterEntries(entries) : entries;
   const queryName = targetName || targetKey;
   const worldMatch = findWorldInfoForCharacter(queryName, allWorldEntries, aliases);
 

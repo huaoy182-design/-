@@ -444,6 +444,38 @@ export function mountFloatingModal(controller) {
   search.setAttribute('aria-label', '搜索人物');
   searchWrap.append(icon('search'), search);
   viewHome.append(homeActionRow);
+  const denied = el('details','pa-blacklist');
+  const blockSummary = el('summary','','黑名单');
+  const blockInput = el('input','pa-input');
+  blockInput.placeholder = '输入不再自动读取的名字';
+  blockInput.setAttribute('aria-label','黑名单名称');
+  const blockAdd = el('button','pa-btn','加入黑名单');
+  blockAdd.type = 'button';
+  const blockList = el('div','pa-block-list');
+  denied.append(blockSummary,el('div','pa-muted','适用于全部聊天。保留已有档案，停止自动建档、更新和注入。'),blockInput,blockAdd,blockList);
+  viewHome.append(denied);
+  const changeBlock = async (name, active) => {
+    try {
+      await controller.setNameBlocked(name,active);
+      if (active) blockInput.value = '';
+      await refreshPhone();
+    } catch (e) { showToast(e.message,'err'); }
+  };
+  blockAdd.addEventListener('click',()=>changeBlock(blockInput.value,true));
+  blockInput.addEventListener('keydown', e => {
+    if (!e.isComposing && e.key === 'Enter') { e.preventDefault(); changeBlock(blockInput.value,true); }
+  });
+  function renderBlocked(names) {
+    blockSummary.textContent = '黑名单 · ' + names.length;
+    blockList.replaceChildren(...names.map(name=>{
+      const item = el('div','pa-row-between');
+      const remove = el('button','pa-btn','解除');
+      remove.type = 'button';
+      remove.addEventListener('click',()=>changeBlock(name,false));
+      item.append(el('span','',name),remove);
+      return item;
+    }));
+  }
 
   const addFormCard = el('div', 'pa-card pa-hidden');
   addFormCard.appendChild(el('div', 'pa-section-title', '新人物档案'));
@@ -1648,12 +1680,13 @@ export function mountFloatingModal(controller) {
   bindMobileSafeTap(btnAddAddr, () => {
     const term = inpAddrTerm.value.trim();
     if (!term) return;
-    if (draftProfile.rapport.addressLadder.length >= 12) return showToast('已有 12 个称呼，请先移除一项', 'err');
+    if (draftProfile.rapport.addressLadder.length >= 80) return showToast('已有 80 个称呼，请先移除一项', 'err');
     const minInt = Number(inpAddrMin.value);
     const id = createId('addr');
     const when = inpAddrWhen.value.trim().slice(0,80);
     mutateSelected(
       (d) => {
+        d.rapport.removedTerms = d.rapport.removedTerms.filter(x => x !== term);
         d.rapport.addressLadder.push({
         id,
           term: term.slice(0, 24),
@@ -1679,6 +1712,7 @@ export function mountFloatingModal(controller) {
   rapCard.appendChild(el('div', 'pa-section-title', '今日虚拟生活切片'));
   rapCard.appendChild(inpLifeSlice);
   rapCard.appendChild(el('div', 'pa-section-title', '角色对用户称呼谱（按状态自动选用）'));
+  addrListBox.classList.add('pa-address-list');
   rapCard.appendChild(addrListBox);
   rapCard.appendChild(inpAddrTerm);
   rapCard.appendChild(inpAddrWhen);
@@ -1689,7 +1723,8 @@ export function mountFloatingModal(controller) {
   const casualCard = el('div', 'pa-card');
   casualCard.appendChild(el('div', 'pa-section-title', '随口记忆'));
   const casualListBox = el('div', 'pa-stack');
-  casualCard.appendChild(casualListBox);
+  casualListBox.classList.add('pa-memory-list');
+  casualCard.append(el('div','pa-muted','按人物与话题召回。约定到期时提示跟进，提示次数不代表模型已经说出口。'),casualListBox);
   detailTabs.projection.body.appendChild(casualCard);
 
   // ==================== 3. 独立「⚙️ 设置与 API」页（世界书索引 + API + 系统开关） ====================
@@ -1730,6 +1765,12 @@ export function mountFloatingModal(controller) {
   apiSetCard.appendChild(apiProbeBanner);
   apiSetCard.appendChild(selModels);
   apiSetCard.appendChild(fModelName.f);
+  const timeout = mkTxt('上游等待时间（秒）','180',()=>{});
+  timeout.inp.type = 'number';
+  timeout.inp.min = '30';
+  timeout.inp.max = '900';
+  timeout.inp.setAttribute('aria-label','上游等待时间');
+  apiSetCard.append(timeout.f, el('div','pa-muted','每次请求可等待 30 至 900 秒。上游主动断开仍会结束请求。'));
   apiSetCard.appendChild(apiBtns);
   viewSettings.appendChild(apiSetCard);
 
@@ -1862,7 +1903,7 @@ export function mountFloatingModal(controller) {
   backupCard.appendChild(el('div', 'pa-muted', '备份包含所有会话的档案、记忆和互动库。API 连接配置仅保留在本机。'));
   const backupBanner = el('div','pa-status-banner pa-hidden');
   backupCard.append(backupBanner);
-  const apiFields = [fBaseUrl.inp, fApiKey.inp, fModelName.inp];
+  const apiFields = [timeout.inp, fBaseUrl.inp, fApiKey.inp, fModelName.inp];
   let apiDirty = false;
   apiFields.forEach(input => input.addEventListener('input', () => { apiDirty = true; }));
 
@@ -1890,6 +1931,7 @@ export function mountFloatingModal(controller) {
       next.api.baseUrl = fBaseUrl.inp.value.trim();
       next.api.apiKey = fApiKey.inp.value.trim();
       next.api.model = fModelName.inp.value.trim();
+      next.api.timeoutMs = (Number(timeout.inp.value) || 180) * 1000;
       apiDirty = false;
     }
     await controller.updateSettings(next);
@@ -2073,7 +2115,7 @@ export function mountFloatingModal(controller) {
     [detailTabs.adapt.body,[relCard,copingCard],[motiveCard,capsCard,schemaCard]],
     [detailTabs.narr5p.body,[loreRebtn,loreStatusBanner,coreCard,narrCard],[socialNetCard,eco5pCard]],
     [detailTabs.lots.body,[discCard,histCard],[lotsAddCard]],
-    [detailTabs.projection.body,[ltCard],[projCard,rapCard,casualCard]],
+    [detailTabs.projection.body,[ltCard,casualCard],[projCard,rapCard]],
     [viewSettings,[sysCard,apiSetCard,worldCard,backupCard],[liveSetCard]],
   ];
   for (const [page, left, right] of pagePairs) {
@@ -2284,6 +2326,7 @@ export function mountFloatingModal(controller) {
           bindMobileSafeTap(del, () =>
             mutateSelected(
               (d) => {
+                d.rapport.removedTerms.push(a.term);
                 d.rapport.addressLadder = d.rapport.addressLadder.filter((x) => x.id !== a.id);
               },
               false,
@@ -2301,14 +2344,25 @@ export function mountFloatingModal(controller) {
       controller.getChatLiveliness().then((chatLive) => {
         if (request !== memoryRequest || activeTab !== 'projection' || p.characterKey !== selectedCharKey) return;
         clear(casualListBox);
-        const mems = chatLive?.casualMemories || [];
+        const mems = (chatLive?.casualMemories || []).filter(m=>!m.owners.length || m.owners.includes(p.characterKey));
         if (mems.length === 0) {
           casualListBox.appendChild(el('div', 'pa-muted', '暂无随口记忆（聊天中随口提到的喜好/计划会自动收集）'));
         } else {
-          for (const m of mems.slice().reverse().slice(0, 10)) {
+          for (const m of mems.slice().reverse()) {
             const item = el('div', 'pa-item-card');
             const top = el('div', 'pa-row-between');
-            top.appendChild(el('span', 'pa-muted', `已提 ${m.recalledCount || 0} 次`));
+            const promise = m.kind === 'promise';
+            const status = {open:m.overdue?'等待跟进':'待履行',asked:'已提示跟进',done:'已履行',cancelled:'已取消'};
+            top.appendChild(el('span', 'pa-badge', promise ? status[m.status] : '已提示 ' + m.recalledCount + ' 次'));
+            if (promise) {
+              const finish = el('button','pa-btn',m.status === 'done' ? '重新开启' : '标记履行');
+              finish.type = 'button';
+              finish.addEventListener('click', async () => {
+                await controller.setPromiseStatus(m.id, m.status==='done'?'open':'done');
+                renderDetail();
+              });
+              top.append(finish);
+            }
             const del = /** @type {HTMLButtonElement} */ (el('button', 'pa-btn pa-btn-danger', '删'));
             del.type = 'button';
             bindMobileSafeTap(del, async () => {
@@ -2318,6 +2372,8 @@ export function mountFloatingModal(controller) {
             top.appendChild(del);
             item.appendChild(top);
             item.appendChild(el('div', '', m.text));
+            if (promise && m.dueAt && controller.getRuntimeSnapshot().settings.liveliness.timeSource === 'real')
+              item.append(el('div','pa-muted','约定时间 · ' + new Date(m.dueAt).toLocaleString()));
             casualListBox.appendChild(item);
           }
         }
@@ -2645,6 +2701,7 @@ export function mountFloatingModal(controller) {
     pillLabel.textContent = settings.enabled ? '运行中' : '已暂停';
     chatName.textContent = snap.chatIdentity?.rawChatId || '等待打开聊天';
     chatName.title = chatName.textContent;
+    renderBlocked(settings.blockedNames);
     chatScopePill.textContent = '人物名录 · ' + allChars.length;
     desk.classList.toggle('pa-has-people', Boolean(allChars.length));
     homeActionRow.classList.toggle('pa-empty-actions', !allChars.length);
@@ -2677,6 +2734,7 @@ export function mountFloatingModal(controller) {
       if (!apiDirty) {
         if (!isEditing(fBaseUrl.inp)) fBaseUrl.inp.value = settings.api.baseUrl || '';
         if (!isEditing(fApiKey.inp)) fApiKey.inp.value = settings.api.apiKey || '';
+        if (!isEditing(timeout.inp)) timeout.inp.value = String(settings.api.timeoutMs / 1000);
         if (!isEditing(fModelName.inp)) fModelName.inp.value = settings.api.model || '';
       }
     }

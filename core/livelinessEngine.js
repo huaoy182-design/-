@@ -1,3 +1,4 @@
+import { pickFollowUp } from './conversationMemory.js';
 /**
  * @fileoverview PsycheAtlas「活人感」纯逻辑引擎（零 DOM、零宿主耦合、支持可注入 rng 单测）。
  *
@@ -144,7 +145,9 @@ export function selectAddressTerm(profile, moodInfo) {
     let sc = 10;
     const moods = Array.isArray(item.moods) ? item.moods : [];
     if (moods.includes(moodInfo.tag)) sc += 24;
-    if (item.term === rap.lastAddressTerm) sc += 6; // 轻度惯性，避免每轮突兀乱换
+    if (item.generated && moods.length && !moods.includes(moodInfo.tag)) sc -= 30;
+    if (item.generated && item.minIntimacy >= 85 && profile.longTermAffect?.trust < 55) continue;
+    if (item.term === rap.lastAddressTerm) sc += item.generated ? -2 : 6; // 轻度惯性，避免每轮突兀乱换
     // 亲密度越接近该条目门槛之上，优先级略高（自然升级）
     sc += clamp(item.minIntimacy, 0, 100, 0) * 0.12;
     if (sc > bestScore) {
@@ -153,6 +156,7 @@ export function selectAddressTerm(profile, moodInfo) {
     }
   }
 
+  if (bestScore < 0) return { term:'', when:'', line:'' };
   const reason = chosen.when ? `（${chosen.when}）` : '';
   return {
     term: chosen.term,
@@ -223,7 +227,7 @@ export function selectCasualMemoryForRecall(chatLiveliness, currentTurn, rng = M
   if (list.length === 0) return null;
 
   // 只抽取至少隔了 2 轮以上的旧事，避免刚说完就复读
-  const candidates = list.filter((m) => currentTurn - (m.turnIndex || 0) >= 2 && m.recalledCount < 3);
+  const candidates = list.filter((m) => m.kind !== 'promise' && (!m.lastRecallTurn || currentTurn - m.lastRecallTurn >= 5) && currentTurn - (m.turnIndex || 0) >= 2 && m.recalledCount < 3);
   if (candidates.length === 0) return null;
 
   const weighted = candidates.map((m) => {
@@ -301,19 +305,19 @@ export function rollStochasticImpulse(profile, chatLiveliness, settings, options
 
   // 1) 到点随口翻旧账（高紧张度 Lv.4~5 自动熔断，避免渡劫/战斗时突然翻旧账）
   const nextRecallTurn = Math.floor(clamp(chatLiveliness?.nextRecallTurn, 1, 1000000, 12));
-  const dueRecallMem =
-    sceneContext.tensionLevel <= 3 && tension < 75 && currentTurn >= nextRecallTurn
-      ? selectCasualMemoryForRecall(chatLiveliness, currentTurn, rng)
-      : null;
+  const safe = sceneContext.tensionLevel <= 3 && tension < 75 && !options.isSwipe;
+  const follow = safe ? pickFollowUp(chatLiveliness, profile.characterKey,
+    { ...options, realTime: liveCfg.timeSource === 'real' }, currentTurn) : null;
+  const poolForActor = (chatLiveliness?.casualMemories || []).filter(m =>
+    ((!m.owners?.length && !m.sourceId) || m.owners?.includes(profile.characterKey)) && (!options.sourceId || m.sourceId !== options.sourceId));
+  const dueRecallMem = follow?.memory || (safe && currentTurn >= nextRecallTurn
+    ? selectCasualMemoryForRecall({ casualMemories: poolForActor }, currentTurn, rng) : null);
   if (dueRecallMem) {
     return {
-      triggered: true,
-      probability: 1,
-      type: 'casual_recall',
-      label: IMPULSE_TYPE_LABELS.casual_recall,
-      recalledMemory: dueRecallMem,
-      primitiveId: '',
-      promptLine: `潜意识冲动（翻旧账）：顺着聊天间隙，突然不经意想起对方之前随口提过的「${dueRecallMem.text}」，自然顺口问一句近况或后续，不要生硬背诵。`,
+      triggered: true, probability: 1, type: 'casual_recall',
+      label: dueRecallMem.kind === 'promise' ? '约定跟进' : IMPULSE_TYPE_LABELS.casual_recall,
+      recalledMemory: dueRecallMem, primitiveId: '',
+      promptLine: follow?.line || '潜意识冲动（翻旧账）：顺着聊天间隙，想起对方提过的「' + dueRecallMem.text.slice(0,60) + '」，自然问一句后续。'
     };
   }
 
@@ -504,6 +508,7 @@ export function buildLivelinessTurnPlan(profile, chatLiveliness, settings, optio
     rng,
     nowMs,
     isSwipe: options.isSwipe,
+    topic: options.topic, sourceId: options.sourceId,
     moodInfo,
     sceneContext,
     worldText: options.worldText,
@@ -525,7 +530,7 @@ export function buildLivelinessTurnPlan(profile, chatLiveliness, settings, optio
 
   const updatedMemories = chatLive.casualMemories.map((m) =>
     impulse.recalledMemory && m.id === impulse.recalledMemory.id
-      ? { ...m, recalledCount: (m.recalledCount || 0) + 1, lastRecalledAt: nowMs }
+      ? { ...m, status: m.kind === 'promise' ? 'asked' : m.status, lastRecallTurn: nextTurn, recalledCount: (m.recalledCount || 0) + 1, lastRecalledAt: nowMs }
       : m,
   );
 

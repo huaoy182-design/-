@@ -351,3 +351,17 @@
 .pa-affect-extras:empty { display: none; }
 .pa-affect-actions .pa-btn { flex: 1 1 auto; }
 .pa-preview-box .pa-preview-line:first-child { color: var(--sea); }
+
+.pa-blacklist { color:var(--mute); font-size:13px; padding:0 3px; overflow-wrap:anywhere; }
+.pa-blacklist summary { cursor:pointer; padding:6px 0; }
+.pa-blacklist[open] { padding:10px; border:1px solid var(--edge); border-radius:12px; }
+.pa-blacklist[open] > * + *, .pa-block-list > * + * { margin-top:8px; }
+.pa-block-list, .pa-address-list, .pa-memory-list { overflow-y:auto; max-height:340px; overscroll-behavior:contain; }
+.pa-block-list button { flex:none; }
+.pa-template { display:grid; gap:8px; }
+.pa-template-entry { padding:10px 12px; border-radius:10px; background:#10202f; overflow-wrap:anywhere; }
+.pa-template-entry strong { color:var(--sea); font-variant-numeric:tabular-nums; }
+.pa-template-entry .pa-row-between { gap:10px; flex-wrap:wrap; }
+.pa-template-entry .pa-meter { height:4px; background:#274155; margin-top:9px; border-radius:4px; overflow:hidden; }
+.pa-meter span { display:block; height:100%; background:var(--sea); }
+.pa-affect .pa-derived { color:var(--gold); font-size:12px; line-height:1.65; }

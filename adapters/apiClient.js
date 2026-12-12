@@ -30,7 +30,7 @@ function buildHeaders(apiCfg) {
 export async function fetchWithTimeout(url, options, timeoutMs, fetchImpl) {
   const fn = resolveFetch(fetchImpl);
   if (!fn) throw new Error('当前环境缺少原生 fetch 接口');
-  const ms = Math.round(clamp(timeoutMs, 1000, 180000, 20000));
+  const ms = Math.round(clamp(timeoutMs, 1000, 900000, 180000));
   const ctrl = typeof AbortController !== 'undefined' ? new AbortController() : null;
   const timer = ctrl ? setTimeout(() => ctrl.abort(), ms) : null;
   try {
@@ -78,7 +78,7 @@ export async function fetchAvailableModels(rawSettings, options = {}) {
     const resp = await fetchWithTimeout(
       url,
       { method: 'GET', headers },
-      options.timeoutMs ?? 12000,
+      options.timeoutMs ?? settings.api.timeoutMs,
       options.fetchImpl,
     );
     const text = await resp.text();
@@ -176,7 +176,7 @@ export async function testAtlasApiConnection(rawSettings, options = {}) {
       { role: 'system', content: '仅输出 JSON: {"ok":true}' },
       { role: 'user', content: 'ping' },
     ],
-    { timeoutMs: 12000, maxTokens: 32, fetchImpl: options.fetchImpl },
+    { timeoutMs: options.timeoutMs, maxTokens: 32, fetchImpl: options.fetchImpl },
   );
   const latencyMs = Date.now() - t0;
   if (res.ok) {

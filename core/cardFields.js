@@ -70,7 +70,7 @@ export function listCardFields(name, host) {
           const id = JSON.stringify([scope, ...address]);
           if (seen.has(id) || id.length > 768) continue;
           seen.add(id);
-          items.push({ ...parsed, id, path: address, rawKey: attr, scope, source: 'variables',
+          items.push({ ...parsed, display: String(leaf).trim(), id, path: address, rawKey: attr, scope, source: 'variables',
             sourcePath: scope + ' · ' + address.join(' › '),
             matched: !!scoped,
             direct: !!(prefixed || owns), options, swipe, writable: !!options && host.canUpdate && provider === 'helper' && !encoded && typeof leaf === 'number' });
@@ -90,6 +90,8 @@ export function setManualAffect(profile, key, value) {
   const lt = profile.longTermAffect;
   lt[key] = value;
   const meta = lt.syncMeta[key];
+  meta.storyDelta = 0;
+  meta.storyBase = null;
   meta.policy = 'manual';
   meta.mode = 'manual';
   const mirror = { affection: 'intimacy', dependence: 'dependence' }[key];

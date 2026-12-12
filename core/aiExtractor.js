@@ -1,3 +1,4 @@
+import { withAddresses } from './addressBook.js';
 import { relationshipRule } from './relationshipRules.js';
 import { clamp, round1, EVENT_CUE_TYPES, GROSS_STAGE_KEYS, VAILLANT_LEVEL_KEYS, HEXACO_SPECS,
   TEMPERAMENT_KEYS, SDT_KEYS, YOUNG_SCHEMA_TYPES, SOCIAL_RELATION_TYPE_KEYS, isPlainObject, normalizeCharacterProfile, normalizeLocalizedPrimitives, normalizeSocialNetwork, normalizeSocialRelation } from './schema.js';
@@ -155,7 +156,7 @@ export function buildFiveLayerBootstrapPrompt(characterName, primaryLoreText, re
       `同层含 capsRules [{ifCueText,cueTags,thenBehaviorText,weight,threshold,cooldownTurns}]；schemas [{schemaType,coreBeliefText,cueTags,activation}]，图式类型选 ${YOUNG_SCHEMA_TYPES.join('、')}；grossRegulation {preferredStage,stageWeights,habitNote}，阶段选 ${GROSS_STAGE_KEYS.join(', ')}；vaillantDefenses {primaryLevel,mechanisms,triggerNote}，等级选 ${VAILLANT_LEVEL_KEYS.join(', ')}。线索标签选 ${EVENT_CUE_TYPES.join(', ')}。`,
       'layer4_narrative: {nuclearScenes:[{type,title,narrativeText,triggerKeywords}],sequenceTone,themeFocus,toneExplanation,autobiographicalReasoning}。必须结合 primaryLore 推断：sequenceTone 优先选 redemption/contamination/mixed；themeFocus 优先选 agency/communion/dual；autobiographicalReasoning 用1~2句话总结过往如何塑造现在的他/她；nuclearScenes 至少提炼1个关键经历/转折场景（type 选 high_point/low_point/turning_point）。',
       `layer5_ecology5p: {sceneFriction,availableSupport,ecology:{microsystem,mesosystem,exosystem,macrosystem,chronosystem},socialNetwork:[{targetName:"关联人物姓名或称谓",relationType:"从 ${SOCIAL_RELATION_TYPE_KEYS.join('/')} 中选一",roleLabel:"具体身份关系如母亲/师父/闺蜜/情敌/上司",closeness:0-100,tension:0-100,powerBalance:-100到100(负值表示对方强势压制自己，正值表示自己主导对方),attitude:"${characterName}对TA的真实态度与互动特点"}],fiveP:{presenting,predisposing,precipitating,perpetuating,protective}}。请结合 primaryLore 与 relatedContext 完整梳理 ${characterName} 的微系统社会关系网络（socialNetwork），不要遗漏重要亲属、师友、恋人、竞争者或上级；同时填写 microsystem、macrosystem、presenting 与 5P 数组。`,
-      'rapport: {intimacy:0-100,playfulness:0-100,dependence:0-100,addressLadder:[{term:"该角色对用户的称呼",when:"适用情绪/场景",minIntimacy:0-100,moods:["playful/clingy/tsundere/admiring/annoyed/serious/calm"]}]}。仅抽取世界书中真实出现的称呼习惯，若未提及 addressLadder 留空数组，切勿凭空编造。',
+      'rapport: {intimacy:0-100,playfulness:0-100,dependence:0-100,addressLadder:[{term:"该角色对用户的称呼",when:"适用情绪/场景",minIntimacy:0-100,moods:["playful/clingy/tsundere/admiring/annoyed/serious/calm"]}]}。根据本人语言风格、身份和时代生成 24 至 32 个不同的候选称呼，保留原文惯称，不虚构亲属关系。',
       'lots: {records:[{source,reporter,construct,score,text}]}。L 为可观察的生活行为，O 为他人评价，T 为受控情境实测，S 为角色自述。无数值依据时 score 填 null。',
     ].join('\n'),
   }, {
@@ -180,12 +181,13 @@ export function buildBootstrapCoreNarrativePrompt(characterName, primaryLoreText
       `你是五层现代心理学画像建档引擎。请根据给定的 primaryLore 与 relatedContext，提取人物「${characterName}」的全面性格底色、第4层叙事身份与第5层生态/微系统社会关系网络。`,
       '【严格输出要求】：仅输出一个合法 JSON 对象（字符串内部禁止使用未转义的英文双引号 "，请改用中文引号「」），不要输出任何额外解释。',
       `【严禁串人铁律】：immutableCore 与 layer4_narrative 必须严格只依据 primaryLore（${characterName}本人主设定）提取，严禁把 relatedContext 中他人（如母亲、师父、朋友）的性格安到「${characterName}」头上；relatedContext 仅用于梳理 layer5_ecology5p 的 microsystem 与 socialNetwork。`,
+      '在 rapport.addressLadder 中生成 24 至 32 个简短且不重复的对玩家称呼，优先保留原文惯称，再按时代、人设和语气推演，区分初识、日常、打趣、慎重、私下亲近。不要凭空假设婚姻、亲属关系或玩家身份。每项给出适用条件、亲密门槛和情绪。',
       'JSON 结构如下：',
       '{',
       '  "immutableCore": { "summary": "全面、完整地刻画该人物最本质且不可动摇的性格底色（150~400字，宁全勿漏，禁止为了简短遗漏特质）：必须覆盖 primaryLore 体现的①表里性格与反差；②核心价值观、原则底线与执念渴望；③人际处世与亲密互动模式；④说话风格、常用语气与习惯性行为；⑤压力、委屈、冲突或触及逆鳞时的典型应激与防御方式" },',
       '  "layer4_narrative": { "sequenceTone": "redemption|contamination|mixed", "themeFocus": "agency|communion|dual", "toneExplanation": "简述叙事基调依据", "autobiographicalReasoning": "1~2句总结过往如何塑造现在的TA", "nuclearScenes": [{ "type": "high_point|low_point|turning_point", "title": "关键经历标题", "narrativeText": "关键事件与心理印记", "triggerKeywords": ["触发词1","触发词2"] }] },',
       `  "layer5_ecology5p": { "sceneFriction": 0-100, "availableSupport": 0-100, "ecology": { "microsystem": "直接日常人际圈概览", "macrosystem": "时代/宗门/阶层/社会规则" }, "socialNetwork": [{ "targetName": "关联人物姓名或称谓", "relationType": "${SOCIAL_RELATION_TYPE_KEYS.join('|')}", "roleLabel": "母亲/父亲/师父/闺蜜/情敌/上司等", "closeness": 0-100, "tension": 0-100, "powerBalance": -100到100, "attitude": "${characterName}对TA的真实态度与相处特点" }], "fiveP": { "presenting": "当前核心处境与行为模式", "predisposing": ["易感因素"], "precipitating": ["诱发因素"], "perpetuating": ["维持因素"], "protective": ["保护因素"] } },`,
-      '  "rapport": { "intimacy": 0-100, "playfulness": 0-100, "dependence": 0-100, "addressLadder": [{ "term": "世界书中真实出现的称呼", "when": "适用场景", "minIntimacy": 0-100, "moods": ["calm"] }] }',
+      '  "rapport": { "intimacy": 0-100, "playfulness": 0-100, "dependence": 0-100, "addressLadder": [{ "term": "角色对玩家的候选称呼", "when": "适用场景", "minIntimacy": 0-100, "moods": ["calm"] }] }',
       '}',
       '注意：请仔细扫描 primaryLore 和 relatedContext 中提到的所有重要关联人物，务必填入 socialNetwork 数组（至少列出设定中明确存在关系的亲属、师友、恋人、对手或上级）。',
     ].join('\n'),
@@ -618,6 +620,7 @@ export function applyFiveLayerBootstrap(profile, rawPayload, options = {}) {
       orig = orig[key];
     }
   }
+  withAddresses(result, profile, options.lore, options.player);
   return { ...result, lots: { ...result.lots, discrepancies: summarizeLotsEvidence(result).discrepancies.slice(0, 12) } };
 }
 
@@ -628,7 +631,7 @@ export function buildTurnEvaluationPrompt(presentProfiles, recentMessages) {
     relationshipRule: relationshipRule(profile).full,
     immutableCore: profile.immutableCore?.summary || '',
     state: profile.layer3_adaptations?.state,
-    rapport: profile.rapport,
+    rapport: { ...profile.rapport, removedTerms: undefined, addressLadder: undefined },
     attachment: profile.layer3_adaptations?.attachment,
     ipc: profile.layer3_adaptations?.ipc,
     hexaco: profile.layer2_traits?.hexaco,
@@ -824,7 +827,7 @@ export function cleanExtractedCharacterName(raw) {
   }
   s = s.replace(/^(?:人物详情|角色详情|人物介绍|角色介绍|人物设定|角色设定|人物档案|角色档案)/, '').trim();
   s = s.replace(/[【】\[\]「」"':：\s]+/g, '');
-  return s;
+  return s.replace(/^(.{2,12}?)(?:笑道|说道|问道|答道|喊道|叹道|冷笑道|轻声道|低声道|低声说|轻声说|开口道|回应道|回答道|低语道|轻声说道|喃喃道|无奈道)$/u, '$1');
 }
 
 /**

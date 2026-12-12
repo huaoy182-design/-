@@ -21,6 +21,27 @@ export function createAffectPanel({ controller, el, createPrecisionSlider, mutat
   const status = el('div','pa-muted');
   status.setAttribute('role','status');
   card.append(heading, rule, status);
+  const templateMode = el('select','pa-select');
+  templateMode.setAttribute('aria-label','长期情感模板');
+  for (const [value,label] of [['auto','自动 · 优先使用卡片模板'],['card','卡片模板'],['default','默认五项']]) {
+    const opt = el('option','',label);
+    opt.value = value;
+    templateMode.append(opt);
+  }
+  const sourceHint = el('div','pa-muted');
+  const sheet = el('div','pa-template');
+  const estimate = el('div','pa-derived');
+  const expand = button('调整五项与来源', () => {
+    expanded = !expanded;
+    render(getProfile());
+  });
+  let expanded = false;
+  templateMode.addEventListener('change', () => {
+    const mode = templateMode.value;
+    expanded = false;
+    mutateSelected(p => { p.longTermAffect.templateMode = mode; }, false, {refreshProjection:false});
+  });
+  card.append(templateMode,sourceHint,sheet,estimate,expand);
   const controls = {};
   const extras = el('div', 'pa-affect-extras');
   let generation = 0;
@@ -140,7 +161,7 @@ export function createAffectPanel({ controller, el, createPrecisionSlider, mutat
     });
     row.append(slider.el, details);
     card.append(row);
-    controls[axis] = { details, populate, render(p) {
+    controls[axis] = { row, details, populate, render(p) {
       const lt = p.longTermAffect;
       const m = lt.syncMeta[axis];
       const locks = p.manualLocks.lockedPaths;
@@ -164,9 +185,42 @@ export function createAffectPanel({ controller, el, createPrecisionSlider, mutat
   function render(p) {
     if (identify(p) !== identity) {
       identity = identify(p);
+      expanded = false;
       candidates = [];
       for (const ctrl of Object.values(controls)) { ctrl.details.open = false; ctrl.populate(p); }
     }
+    const lt = p.longTermAffect;
+    const useCard = lt.templateMode !== 'default' && lt.cardTemplate.length > 0;
+    templateMode.value = lt.templateMode;
+    sheet.replaceChildren();
+    if (useCard) {
+      for (const field of lt.cardTemplate) {
+        const item = el('div','pa-template-entry');
+        const heading = el('div','pa-row-between');
+        heading.append(el('span','',field.label),el('strong','',field.display));
+        const fill = el('span');
+        fill.style.width = Math.max(0,Math.min(100,100*(field.raw-field.min)/(field.max-field.min || 1)))+'%';
+        const bar = el('div','pa-meter');
+        bar.append(fill);
+        item.append(heading,bar);
+        item.title = field.source;
+        if (field.axis) {
+          const label = LONG_TERM_AFFECT_SPECS[field.axis].label;
+          item.append(el('div','pa-muted',label + ' · 剧情生效值 ' + lt[field.axis] + ' / 100'));
+        }
+        sheet.append(item);
+      }
+    }
+    sourceHint.textContent = useCard ? (lt.templateFresh ? '原卡字段与量程 · 下方显示实际生效值' : '本轮缺少数值，显示上次读取的卡片模板') :
+      lt.templateMode === 'card' ? '未发现卡片模板，暂用默认五项' : '';
+    const m = lt.syncMeta.affection;
+    estimate.textContent = m.storyDelta ? '剧情估算 · 好感度 ' + (m.storyDelta>0 ? '+' : '') + m.storyDelta +
+      '，当前生效 ' + lt.affection + '。未修改原卡。' : '';
+    for (const node of [sheet,sourceHint,estimate]) node.classList.toggle('pa-hidden',!node.childNodes.length || !node.textContent);
+    expand.classList.toggle('pa-hidden',!useCard);
+    expand.textContent = expanded ? '收起五项与来源' : '调整五项与来源';
+    for (const ctrl of Object.values(controls)) ctrl.row.classList.toggle('pa-hidden',useCard && !expanded);
+    extras.classList.toggle('pa-hidden',useCard);
     const plan = relationshipRule(p);
     stage.textContent = plan.stage + '  ·  好感 ' + p.longTermAffect.affection;
     behavior.textContent = plan.behavior + '。';
